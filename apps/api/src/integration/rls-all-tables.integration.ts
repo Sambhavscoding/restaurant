@@ -36,12 +36,11 @@ const ALL_TENANT_TABLES = [
   "reward_redemptions",
   "marketing_consents",
   "audit_events",
-  "staff_otp_challenges",
+  "otp_challenges",
   "table_join_attempts",
   "shared_cart_items",
   "cart_proposals",
   "ws_tickets",
-  "loyalty_otp_challenges",
   "loyalty_access_sessions",
   "recovery_states",
   "recovery_order_checks",
@@ -95,9 +94,11 @@ async function seedTenantData(
     [staffSessionId, tenantId, staffId, `staff-tok-${suffix}`]
   );
   await admin.query(
-    `INSERT INTO staff_otp_challenges (restaurant_id, email, otp_hash, expires_at)
-     VALUES ($1, $2, $3, now() + interval '10 minutes')`,
-    [tenantId, `otp-${suffix}@example.com`, `otp-hash-${suffix}`]
+    `INSERT INTO otp_challenges (
+       restaurant_id, purpose, staff_id, email_normalized, code_hmac, expires_at, ip_hash, device_hash
+     )
+     VALUES ($1, 'staff_login', $2, $3, $4, now() + interval '10 minutes', $5, $6)`,
+    [tenantId, staffId, `otp-${suffix}@example.com`, `otp-hash-${suffix}`, `ip-${suffix}`, `dev-${suffix}`]
   );
   await admin.query(
     `INSERT INTO tables (id, restaurant_id, outlet_id, table_number, qr_token)
@@ -218,9 +219,11 @@ async function seedTenantData(
     [tenantId, `ws-${suffix}`]
   );
   await admin.query(
-    `INSERT INTO loyalty_otp_challenges (restaurant_id, primary_diner_id, email, otp_hash, expires_at)
-     VALUES ($1, $2, $3, $4, now() + interval '10 minutes')`,
-    [tenantId, dinerId, `loy-${suffix}@example.com`, `loy-otp-${suffix}`]
+    `INSERT INTO otp_challenges (
+       restaurant_id, purpose, primary_diner_id, email_normalized, code_hmac, expires_at, ip_hash, device_hash
+     )
+     VALUES ($1, 'loyalty_access', $2, $3, $4, now() + interval '10 minutes', $5, $6)`,
+    [tenantId, dinerId, `loy-${suffix}@example.com`, `loy-otp-${suffix}`, `ip-${suffix}`, `dev-${suffix}`]
   );
   await admin.query(
     `INSERT INTO loyalty_access_sessions (restaurant_id, primary_diner_id, token_hash, expires_at)
@@ -247,7 +250,7 @@ async function seedTenantData(
 }
 
 test(
-  "app_api_user (NOBYPASSRLS) denies cross-restaurant reads and writes on all 32 tenant tables",
+  "app_api_user (NOBYPASSRLS) denies cross-restaurant reads and writes on all 31 tenant tables",
   { skip: !TEST_DB_URL ? "TEST_DATABASE_URL not set" : false },
   async () => {
     const admin = await createAdminClient(TEST_DB_URL!);
@@ -256,7 +259,7 @@ test(
 
     try {
       await resetTestDatabase(admin);
-      await applyMigrations(admin, { from: 1, upTo: 17 });
+      await applyMigrations(admin, { from: 1, upTo: 18 });
       tenantAIds = await seedTenantData(admin, TENANT_A, "a");
       tenantBIds = await seedTenantData(admin, TENANT_B, "b");
     } finally {

@@ -10,8 +10,10 @@ import type { EmailSender } from "../../auth/email-sender.js";
 import {
   generateSessionToken,
   generateSixDigitOtp,
+  hashIdentifier,
   hashToken,
   hmacOtp,
+  OTP_POLICY,
   verifyOtpHmac,
 } from "../../auth/otp-crypto.js";
 import { withTenantTransaction, type QueryableClient } from "../../db/tenant-context.js";
@@ -23,9 +25,13 @@ import {
 
 const LOYALTY_CONFIG_NOTICE =
   "Reward details, minimum bill, and expiry to be configured post-pitch.";
-const LOYALTY_OTP_EXPIRY_MINUTES = 10;
-const LOYALTY_MAX_WRONG_ATTEMPTS = 5;
 const LOYALTY_SESSION_HOURS = 2;
+
+type LoyaltyOtpPurpose = "loyalty_enroll" | "loyalty_access";
+
+function toChallengePurpose(purpose: "enroll" | "access"): LoyaltyOtpPurpose {
+  return purpose === "enroll" ? "loyalty_enroll" : "loyalty_access";
+}
 
 export class LoyaltyServiceError extends Error {
   constructor(
@@ -202,6 +208,8 @@ export class LoyaltyService {
     email: string;
     purpose: "enroll" | "access";
     billId?: string;
+    ip?: string;
+    userAgent?: string;
   }): Promise<{ ok: true; message: string }> {
     const cleanEmail = params.email.trim().toLowerCase();
     if (!cleanEmail || !cleanEmail.includes("@")) {
@@ -211,8 +219,11 @@ export class LoyaltyService {
       throw new LoyaltyServiceError("INVALID_PURPOSE", "Purpose must be enroll or access.", 400);
     }
 
+    const challengePurpose = toChallengePurpose(params.purpose);
     const restaurant = await this.resolveRestaurantId(params.restaurantSlug);
     const { phoneHash, last4 } = this.normalizeAndHashPhone(params.phone, restaurant.id);
+    const ipHash = hashIdentifier(params.ip || "unknown", this.otpHmacSecret);
+    const deviceHash = hashIdentifier(params.userAgent || "unknown", this.otpHmacSecret);
     const code = generateSixDigitOtp();
 
     await withTenantTransaction(this.pool, restaurant.id, async (client) => {
@@ -257,22 +268,91 @@ export class LoyaltyService {
         }
       }
 
-      const codeHmac = hmacOtp(code, primaryDinerId, this.otpHmacSecret);
-      const expiresAt = new Date(Date.now() + LOYALTY_OTP_EXPIRY_MINUTES * 60_000);
+      const rateRes = await client.query<{
+        recent_15m: string;
+        recent_24h: string;
+        ip_15m: string;
+        device_15m: string;
+        seconds_since_last: string | null;
+      }>(
+        `SELECT
+           COUNT(*) FILTER (WHERE primary_diner_id = $1 AND created_at > now() - interval '15 minutes') AS recent_15m,
+           COUNT(*) FILTER (WHERE primary_diner_id = $1 AND created_at > now() - interval '24 hours') AS recent_24h,
+           COUNT(*) FILTER (WHERE ip_hash = $2 AND created_at > now() - interval '15 minutes') AS ip_15m,
+           COUNT(*) FILTER (WHERE device_hash = $3 AND created_at > now() - interval '15 minutes') AS device_15m,
+           EXTRACT(EPOCH FROM (now() - MAX(created_at) FILTER (WHERE primary_diner_id = $1))) AS seconds_since_last
+         FROM otp_challenges
+         WHERE purpose IN ('loyalty_enroll', 'loyalty_access')
+           AND created_at > now() - interval '24 hours'`,
+        [primaryDinerId, ipHash, deviceHash]
+      );
+
+      const stats = rateRes.rows[0];
+      if (
+        stats?.seconds_since_last !== null &&
+        stats?.seconds_since_last !== undefined &&
+        Number(stats.seconds_since_last) < OTP_POLICY.RESEND_COOLDOWN_SECONDS
+      ) {
+        throw new LoyaltyServiceError(
+          "OTP_COOLDOWN",
+          "Please wait 60 seconds before requesting another code.",
+          429
+        );
+      }
+      if (Number(stats?.recent_15m ?? 0) >= OTP_POLICY.MAX_SENDS_15M) {
+        throw new LoyaltyServiceError(
+          "OTP_RATE_LIMIT",
+          "Too many OTP requests; try again later.",
+          429
+        );
+      }
+      if (Number(stats?.recent_24h ?? 0) >= OTP_POLICY.MAX_SENDS_24H) {
+        throw new LoyaltyServiceError(
+          "OTP_DAILY_LIMIT",
+          "Daily OTP limit reached for this phone.",
+          429
+        );
+      }
+      if (
+        Number(stats?.ip_15m ?? 0) >= OTP_POLICY.MAX_SENDS_IP_15M ||
+        Number(stats?.device_15m ?? 0) >= OTP_POLICY.MAX_SENDS_DEVICE_15M
+      ) {
+        throw new LoyaltyServiceError(
+          "OTP_DEVICE_LIMIT",
+          "Too many OTP requests from this device or network.",
+          429
+        );
+      }
 
       await client.query(
-        `INSERT INTO loyalty_otp_challenges (
-           restaurant_id, primary_diner_id, email_normalized, purpose, bill_id, code_hmac, expires_at
+        `UPDATE otp_challenges
+         SET invalidated_at = now()
+         WHERE purpose = $1
+           AND primary_diner_id = $2
+           AND consumed_at IS NULL
+           AND invalidated_at IS NULL`,
+        [challengePurpose, primaryDinerId]
+      );
+
+      const codeHmac = hmacOtp(code, primaryDinerId, this.otpHmacSecret);
+      const expiresAt = new Date(Date.now() + OTP_POLICY.EXPIRY_MINUTES * 60_000);
+
+      await client.query(
+        `INSERT INTO otp_challenges (
+           restaurant_id, purpose, primary_diner_id, email_normalized, bill_id,
+           code_hmac, expires_at, ip_hash, device_hash
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
         [
           restaurant.id,
+          challengePurpose,
           primaryDinerId,
           cleanEmail,
-          params.purpose,
           params.billId ?? null,
           codeHmac,
           expiresAt,
+          ipHash,
+          deviceHash,
         ]
       );
     });
@@ -281,7 +361,7 @@ export class LoyaltyService {
       to: cleanEmail,
       displayName: restaurant.name,
       code,
-      expiresMinutes: LOYALTY_OTP_EXPIRY_MINUTES,
+      expiresMinutes: OTP_POLICY.EXPIRY_MINUTES,
     });
 
     return { ok: true, message: "Verification code sent to your email." };
@@ -298,6 +378,7 @@ export class LoyaltyService {
       throw new LoyaltyServiceError("INVALID_OTP", "Enter the 6-digit verification code.", 400);
     }
 
+    const challengePurpose = toChallengePurpose(params.purpose);
     const restaurant = await this.resolveRestaurantId(params.restaurantSlug);
     const { phoneHash } = this.normalizeAndHashPhone(params.phone, restaurant.id);
 
@@ -320,35 +401,42 @@ export class LoyaltyService {
         bill_id: string | null;
       }>(
         `SELECT id, email_normalized, code_hmac, wrong_attempts, expires_at, bill_id
-         FROM loyalty_otp_challenges
-         WHERE primary_diner_id = $1
-           AND purpose = $2
+         FROM otp_challenges
+         WHERE purpose = $1
+           AND primary_diner_id = $2
            AND consumed_at IS NULL
+           AND invalidated_at IS NULL
          ORDER BY created_at DESC
          LIMIT 1
          FOR UPDATE`,
-        [diner.id, params.purpose]
+        [challengePurpose, diner.id]
       );
       const ch = chRes.rows[0];
       if (
         !ch ||
         new Date(ch.expires_at).getTime() <= Date.now() ||
-        ch.wrong_attempts >= LOYALTY_MAX_WRONG_ATTEMPTS
+        ch.wrong_attempts >= OTP_POLICY.MAX_WRONG_ATTEMPTS
       ) {
         throw new LoyaltyServiceError("INVALID_OTP", "Verification code expired or locked.", 401);
       }
 
       if (!verifyOtpHmac(cleanCode, diner.id, ch.code_hmac, this.otpHmacSecret)) {
+        const nextAttempts = ch.wrong_attempts + 1;
+        const invalidate = nextAttempts >= OTP_POLICY.MAX_WRONG_ATTEMPTS;
         await client.query(
-          `UPDATE loyalty_otp_challenges SET wrong_attempts = wrong_attempts + 1 WHERE id = $1`,
-          [ch.id]
+          `UPDATE otp_challenges
+           SET wrong_attempts = $3,
+               invalidated_at = CASE WHEN $4 THEN now() ELSE invalidated_at END
+           WHERE id = $1 AND purpose = $2`,
+          [ch.id, challengePurpose, nextAttempts, invalidate]
         );
         throw new LoyaltyServiceError("INVALID_OTP", "Invalid verification code.", 401);
       }
 
-      await client.query(`UPDATE loyalty_otp_challenges SET consumed_at = now() WHERE id = $1`, [
-        ch.id,
-      ]);
+      await client.query(
+        `UPDATE otp_challenges SET consumed_at = now() WHERE id = $1 AND purpose = $2`,
+        [ch.id, challengePurpose]
+      );
 
       if (params.purpose === "enroll") {
         await client.query(
