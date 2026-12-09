@@ -72,6 +72,8 @@ export function createLoyaltyRouter(
           email: String(body.email ?? ""),
           purpose: (body.purpose ?? "access") as "enroll" | "access",
           billId: body.billId,
+          ip: req.ip ?? "unknown",
+          userAgent: req.get("user-agent") ?? "unknown",
         });
         res.json(result);
       } catch (err) {

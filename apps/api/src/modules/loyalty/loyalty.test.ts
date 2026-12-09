@@ -16,12 +16,16 @@ function createLoyaltyMemoryPool() {
     id: string;
     primary_diner_id: string;
     email_normalized: string;
-    purpose: "enroll" | "access";
+    purpose: "loyalty_enroll" | "loyalty_access";
     bill_id: string | null;
     code_hmac: string;
     wrong_attempts: number;
     expires_at: Date;
     consumed_at: Date | null;
+    invalidated_at: Date | null;
+    ip_hash: string;
+    device_hash: string;
+    created_at: Date;
   }> = [];
   const cards = new Map<
     string,
@@ -90,7 +94,11 @@ function createLoyaltyMemoryPool() {
         const [, phoneHash, last4] = params as [string, string, string];
         let existing = [...diners.values()].find((d) => d.phone_hash === phoneHash);
         if (!existing) {
-          existing = { id: DINER_1, phone_hash: phoneHash, phone_last4: last4 };
+          const newId =
+            diners.size === 0
+              ? DINER_1
+              : `dddd1111-dddd-4ddd-8ddd-${String(diners.size + 1).padStart(12, "0")}`;
+          existing = { id: newId, phone_hash: phoneHash, phone_last4: last4 };
           diners.set(existing.id, existing);
         }
         return { rows: [{ id: existing.id }] };
@@ -126,9 +134,74 @@ function createLoyaltyMemoryPool() {
         return { rows: c ? [{ id: c.id }] : [] };
       }
 
-      if (sql.includes("INSERT INTO loyalty_otp_challenges")) {
-        const [, primary_diner_id, email_normalized, purpose, bill_id, code_hmac, expires_at] =
-          params as [string, string, string, "enroll" | "access", string | null, string, Date];
+      if (sql.includes("FROM otp_challenges") && sql.includes("COUNT(*)")) {
+        const [dinerId, ipHash, deviceHash] = params as [string, string, string];
+        const now = Date.now();
+        const dinerChallenges = challenges.filter((c) => c.primary_diner_id === dinerId);
+        const recent15m = dinerChallenges.filter(
+          (c) => now - c.created_at.getTime() < 15 * 60_000
+        ).length;
+        const recent24h = dinerChallenges.filter(
+          (c) => now - c.created_at.getTime() < 24 * 3600_000
+        ).length;
+        const ip15m = challenges.filter(
+          (c) => c.ip_hash === ipHash && now - c.created_at.getTime() < 15 * 60_000
+        ).length;
+        const device15m = challenges.filter(
+          (c) => c.device_hash === deviceHash && now - c.created_at.getTime() < 15 * 60_000
+        ).length;
+        const last = dinerChallenges[dinerChallenges.length - 1];
+        const secondsSinceLast = last ? String((now - last.created_at.getTime()) / 1000) : null;
+        return {
+          rows: [
+            {
+              recent_15m: String(recent15m),
+              recent_24h: String(recent24h),
+              ip_15m: String(ip15m),
+              device_15m: String(device15m),
+              seconds_since_last: secondsSinceLast,
+            },
+          ],
+        };
+      }
+
+      if (sql.includes("UPDATE otp_challenges") && sql.includes("SET invalidated_at = now()")) {
+        const [purpose, dinerId] = params as ["loyalty_enroll" | "loyalty_access", string];
+        for (const c of challenges) {
+          if (
+            c.purpose === purpose &&
+            c.primary_diner_id === dinerId &&
+            !c.consumed_at &&
+            !c.invalidated_at
+          ) {
+            c.invalidated_at = new Date();
+          }
+        }
+        return { rows: [] };
+      }
+
+      if (sql.includes("INSERT INTO otp_challenges")) {
+        const [
+          ,
+          purpose,
+          primary_diner_id,
+          email_normalized,
+          bill_id,
+          code_hmac,
+          expires_at,
+          ip_hash,
+          device_hash,
+        ] = params as [
+          string,
+          "loyalty_enroll" | "loyalty_access",
+          string,
+          string,
+          string | null,
+          string,
+          Date,
+          string,
+          string,
+        ];
         challenges.push({
           id: `ch-${++seq}`,
           primary_diner_id,
@@ -139,26 +212,39 @@ function createLoyaltyMemoryPool() {
           wrong_attempts: 0,
           expires_at,
           consumed_at: null,
+          invalidated_at: null,
+          ip_hash,
+          device_hash,
+          created_at: new Date(),
         });
         return { rows: [] };
       }
 
-      if (sql.includes("FROM loyalty_otp_challenges")) {
-        const [dinerId, purpose] = params as [string, string];
+      if (sql.includes("FROM otp_challenges")) {
+        const [purpose, dinerId] = params as [string, string];
         const ch = [...challenges]
           .reverse()
-          .find((c) => c.primary_diner_id === dinerId && c.purpose === purpose && !c.consumed_at);
+          .find(
+            (c) =>
+              c.primary_diner_id === dinerId &&
+              c.purpose === purpose &&
+              !c.consumed_at &&
+              !c.invalidated_at
+          );
         return { rows: ch ? [ch] : [] };
       }
 
-      if (sql.includes("UPDATE loyalty_otp_challenges SET wrong_attempts")) {
+      if (sql.includes("UPDATE otp_challenges") && sql.includes("SET wrong_attempts")) {
         const id = String(params?.[0] ?? "");
+        const nextAttempts = Number(params?.[2] ?? 0);
+        const invalidate = Boolean(params?.[3]);
         const ch = challenges.find((c) => c.id === id)!;
-        ch.wrong_attempts += 1;
+        ch.wrong_attempts = nextAttempts;
+        if (invalidate) ch.invalidated_at = new Date();
         return { rows: [] };
       }
 
-      if (sql.includes("UPDATE loyalty_otp_challenges SET consumed_at")) {
+      if (sql.includes("UPDATE otp_challenges SET consumed_at")) {
         const id = String(params?.[0] ?? "");
         const ch = challenges.find((c) => c.id === id)!;
         ch.consumed_at = new Date();
@@ -456,4 +542,60 @@ test("LoyaltyService handles offer decline -> later-visit email OTP enroll, dail
   assert.equal(pilot.stampsIssuedCount, 1);
   assert.equal(pilot.redemptionsCount, 1);
   assert.match(pilot.observationNotice, /Observational measures only/i);
+});
+
+test("Loyalty OTP requests enforce 60s cooldown and per-IP rate limits", async () => {
+  const { pool } = createLoyaltyMemoryPool();
+  const service = new LoyaltyService(
+    pool as never,
+    { sendStaffOtpEmail: async () => {} },
+    "otp-secret",
+    "phone-secret"
+  );
+
+  // 1. Cooldown: immediate second request for the same diner fails with OTP_COOLDOWN
+  await service.requestOtp({
+    restaurantSlug: "bistro-demo",
+    phone: "9876543210",
+    email: "diner@example.com",
+    purpose: "enroll",
+    ip: "10.0.0.1",
+    userAgent: "ua-1",
+  });
+  await assert.rejects(
+    () =>
+      service.requestOtp({
+        restaurantSlug: "bistro-demo",
+        phone: "9876543210",
+        email: "diner@example.com",
+        purpose: "enroll",
+        ip: "10.0.0.1",
+        userAgent: "ua-1",
+      }),
+    (err: unknown) => err instanceof LoyaltyServiceError && err.code === "OTP_COOLDOWN"
+  );
+
+  // 2. Per-IP limit: 20 requests across distinct phones from same IP -> 21st fails with OTP_DEVICE_LIMIT
+  for (let i = 0; i < 19; i++) {
+    await service.requestOtp({
+      restaurantSlug: "bistro-demo",
+      phone: `98765000${String(i).padStart(2, "0")}`,
+      email: `diner${i}@example.com`,
+      purpose: "enroll",
+      ip: "10.0.0.1",
+      userAgent: `ua-distinct-${i}`,
+    });
+  }
+  await assert.rejects(
+    () =>
+      service.requestOtp({
+        restaurantSlug: "bistro-demo",
+        phone: "9876500099",
+        email: "diner99@example.com",
+        purpose: "enroll",
+        ip: "10.0.0.1",
+        userAgent: "ua-distinct-99",
+      }),
+    (err: unknown) => err instanceof LoyaltyServiceError && err.code === "OTP_DEVICE_LIMIT"
+  );
 });
