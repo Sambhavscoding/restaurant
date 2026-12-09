@@ -133,7 +133,7 @@ export class KitchenService {
       `SELECT id, order_id, menu_item_id, item_name_snapshot, unit_price_paise, quantity, notes, gst_rate_bps
        FROM order_items
        WHERE order_id = ANY($1::uuid[])
-       ORDER BY created_at ASC, id ASC`,
+       ORDER BY id ASC`,
       [orderIds]
     );
 
@@ -159,7 +159,7 @@ export class KitchenService {
          t.table_number,
          o.is_updated,
          o.allergy_hold,
-         ad.details AS allergy_details,
+         ad.details_text AS allergy_details,
          o.status AS order_status,
          o.expected_ready_at,
          o.cancel_acknowledged_at,
@@ -193,7 +193,7 @@ export class KitchenService {
            t.table_number,
            o.is_updated,
            o.allergy_hold,
-           ad.details AS allergy_details,
+           ad.details_text AS allergy_details,
            o.status AS order_status,
            o.expected_ready_at,
            o.cancel_acknowledged_at,

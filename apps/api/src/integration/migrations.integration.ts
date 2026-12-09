@@ -1,9 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { StaffAuthService, AuthServiceError } from "../auth/staff-auth.service.js";
+import { hmacOtp } from "../auth/otp-crypto.js";
+import { withTenantTransaction } from "../db/tenant-context.js";
+import { LoyaltyService, LoyaltyServiceError } from "../modules/loyalty/loyalty.service.js";
+import { hashPhoneForRestaurant } from "../modules/guest-sessions/guest-crypto.js";
 import {
   applyMigrations,
   assertSafeTestDatabaseUrl,
   createAdminClient,
+  createAppApiUserPool,
   resetTestDatabase,
 } from "./test-db.js";
 
@@ -14,12 +20,12 @@ const EXPECTED_PUBLIC_TABLES = [
   "cart_proposals",
   "loyalty_access_sessions",
   "loyalty_cards",
-  "loyalty_otp_challenges",
   "marketing_consents",
   "menu_categories",
   "menu_items",
   "order_items",
   "orders",
+  "otp_challenges",
   "outlets",
   "payment_attempts",
   "payment_webhook_events",
@@ -33,7 +39,6 @@ const EXPECTED_PUBLIC_TABLES = [
   "shared_cart_items",
   "shared_carts",
   "staff_memberships",
-  "staff_otp_challenges",
   "staff_sessions",
   "stamp_ledger_entries",
   "table_join_attempts",
@@ -80,20 +85,20 @@ test("safety guard rejects live Supabase hosts and non-test databases", () => {
 const TEST_DB_URL = process.env.TEST_DATABASE_URL;
 
 test(
-  "migrations 0001-0017 apply cleanly from scratch and match the 32-table schema",
+  "migrations 0001-0018 apply cleanly from scratch and match the 31-table schema",
   { skip: !TEST_DB_URL ? "TEST_DATABASE_URL not set" : false },
   async () => {
     const client = await createAdminClient(TEST_DB_URL!);
     try {
       await resetTestDatabase(client);
-      const applied = await applyMigrations(client, { from: 1, upTo: 17 });
-      assert.equal(applied.length, 17);
+      const applied = await applyMigrations(client, { from: 1, upTo: 18 });
+      assert.equal(applied.length, 18);
 
       const tablesRes = await client.query<{ tablename: string }>(
         `SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename`
       );
       const actualTables = tablesRes.rows.map((r) => r.tablename);
-      assert.equal(actualTables.length, 32);
+      assert.equal(actualTables.length, 31);
       assert.deepEqual(actualTables, EXPECTED_PUBLIC_TABLES);
 
       for (const dropped of [
@@ -101,6 +106,8 @@ test(
         "loyalty_card_offers",
         "ratings",
         "kitchen_tickets",
+        "staff_otp_challenges",
+        "loyalty_otp_challenges",
       ]) {
         assert.ok(!actualTables.includes(dropped), `${dropped} should not exist`);
       }
@@ -243,6 +250,151 @@ test(
       assert.ok(byId.get(cancelledNoTicketId)?.cancel_acknowledged_at !== null);
     } finally {
       await client.end();
+    }
+  }
+);
+
+test(
+  "migration 0018 copies staff_otp_challenges, drops old tables, enforces CHECK constraint, and isolates flows",
+  { skip: !TEST_DB_URL ? "TEST_DATABASE_URL not set" : false },
+  async () => {
+    const client = await createAdminClient(TEST_DB_URL!);
+    const restId = "70000000-0000-4000-8000-000000000001";
+    const staffId = "70000000-0000-4000-8000-000000000002";
+    const dinerId = "70000000-0000-4000-8000-000000000003";
+    const staffOtpId = "70000000-0000-4000-8000-000000000004";
+    const otpSecret = "test-otp-secret";
+    const phoneSecret = "test-phone-secret";
+
+    try {
+      await resetTestDatabase(client);
+      const pre = await applyMigrations(client, { from: 1, upTo: 17 });
+      assert.equal(pre.length, 17);
+
+      await client.query(
+        `INSERT INTO restaurants (id, slug, name) VALUES ($1, 'otp-mig-bistro', 'OTP Mig Bistro')`,
+        [restId]
+      );
+      await client.query(
+        `INSERT INTO staff_memberships (id, restaurant_id, email, display_name, role)
+         VALUES ($1, $2, 'staff@example.com', 'Staff One', 'admin')`,
+        [staffId, restId]
+      );
+      await client.query(
+        `INSERT INTO primary_diners (id, restaurant_id, phone_hash, phone_last4)
+         VALUES ($1, $2, $3, '3210')`,
+        [dinerId, restId, hashPhoneForRestaurant("+919876543210", restId, phoneSecret)]
+      );
+      await client.query(
+        `INSERT INTO staff_otp_challenges (
+           id, restaurant_id, staff_id, email_normalized, code_hmac, expires_at, ip_hash, device_hash
+         )
+         VALUES ($1, $2, $3, 'staff@example.com', $4, now() + interval '10 minutes', 'ip1', 'dev1')`,
+        [staffOtpId, restId, staffId, hmacOtp("123456", staffId, otpSecret)]
+      );
+
+      // Apply 0018
+      const post = await applyMigrations(client, { from: 18, upTo: 18 });
+      assert.equal(post.length, 1);
+
+      // Old tables gone
+      const oldRes = await client.query<{ tablename: string }>(
+        `SELECT tablename FROM pg_tables
+         WHERE schemaname = 'public' AND tablename IN ('staff_otp_challenges', 'loyalty_otp_challenges')`
+      );
+      assert.equal(oldRes.rowCount, 0);
+
+      // Copied row present in otp_challenges with purpose = 'staff_login'
+      const copied = await client.query<{ purpose: string; staff_id: string; primary_diner_id: string | null }>(
+        `SELECT purpose, staff_id, primary_diner_id FROM otp_challenges WHERE id = $1`,
+        [staffOtpId]
+      );
+      assert.equal(copied.rowCount, 1);
+      assert.equal(copied.rows[0]?.purpose, "staff_login");
+      assert.equal(copied.rows[0]?.staff_id, staffId);
+      assert.equal(copied.rows[0]?.primary_diner_id, null);
+
+      // CHECK constraint rejects both actors set or neither actor set
+      await assert.rejects(
+        () =>
+          client.query(
+            `INSERT INTO otp_challenges (
+               restaurant_id, purpose, staff_id, primary_diner_id, email_normalized, code_hmac, expires_at, ip_hash, device_hash
+             )
+             VALUES ($1, 'staff_login', $2, $3, 'x@example.com', 'h', now() + interval '10 minutes', 'ip', 'dev')`,
+            [restId, staffId, dinerId]
+          ),
+        { code: "23514" }
+      );
+      await assert.rejects(
+        () =>
+          client.query(
+            `INSERT INTO otp_challenges (
+               restaurant_id, purpose, staff_id, primary_diner_id, email_normalized, code_hmac, expires_at, ip_hash, device_hash
+             )
+             VALUES ($1, 'loyalty_enroll', NULL, NULL, 'x@example.com', 'h', now() + interval '10 minutes', 'ip', 'dev')`,
+            [restId]
+          ),
+        { code: "23514" }
+      );
+    } finally {
+      await client.end();
+    }
+
+    // Cross-flow isolation: staff_login challenge cannot be consumed via LoyaltyService, and vice versa
+    const apiPool = await createAppApiUserPool(TEST_DB_URL!);
+    try {
+      const loyaltyService = new LoyaltyService(
+        apiPool,
+        { sendStaffOtpEmail: async () => {} },
+        otpSecret,
+        phoneSecret
+      );
+      const staffService = new StaffAuthService(
+        apiPool,
+        { sendStaffOtpEmail: async () => {} },
+        otpSecret
+      );
+
+      await assert.rejects(
+        () =>
+          loyaltyService.verifyOtp({
+            restaurantSlug: "otp-mig-bistro",
+            phone: "+919876543210",
+            code: "123456",
+            purpose: "enroll",
+          }),
+        (err: unknown) => err instanceof LoyaltyServiceError && err.code === "INVALID_OTP"
+      );
+
+      // Seed a loyalty_enroll challenge and verify StaffAuthService cannot consume it
+      await withTenantTransaction(apiPool, restId, async (tx) => {
+        await tx.query(
+          `INSERT INTO otp_challenges (
+             restaurant_id, purpose, primary_diner_id, email_normalized, code_hmac, expires_at, ip_hash, device_hash
+           )
+           VALUES ($1, 'loyalty_enroll', $2, 'diner@example.com', $3, now() + interval '10 minutes', 'ip', 'dev')`,
+          [restId, dinerId, hmacOtp("654321", dinerId, otpSecret)]
+        );
+      });
+
+      // Consume staff_login challenge first so no open staff_login challenge exists, then try staff verify with 654321
+      await staffService.verifyOtp({
+        email: "staff@example.com",
+        code: "123456",
+        restaurantSlug: "otp-mig-bistro",
+      });
+      await assert.rejects(
+        () =>
+          staffService.verifyOtp({
+            email: "staff@example.com",
+            code: "654321",
+            restaurantSlug: "otp-mig-bistro",
+          }),
+        (err: unknown) => err instanceof AuthServiceError && err.code === "INVALID_CREDENTIALS"
+      );
+    } finally {
+      await apiPool.end();
     }
   }
 );

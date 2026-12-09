@@ -1,5 +1,16 @@
 import crypto from "node:crypto";
 
+export const OTP_POLICY = {
+  EXPIRY_MINUTES: 10,
+  MAX_WRONG_ATTEMPTS: 5,
+  RESEND_COOLDOWN_SECONDS: 60,
+  MAX_SENDS_15M: 3,
+  MAX_SENDS_24H: 5,
+  MAX_SENDS_IP_15M: 20,
+  MAX_SENDS_DEVICE_15M: 10,
+  SESSION_EXPIRY_HOURS: 12,
+} as const;
+
 export function generateSixDigitOtp(): string {
   return crypto.randomInt(0, 1_000_000).toString().padStart(6, "0");
 }

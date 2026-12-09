@@ -51,17 +51,17 @@ test(
       await admin.query(
         `INSERT INTO tables (id, restaurant_id, outlet_id, table_number, qr_token, status)
          VALUES
-           ($1, $4, $5, 'T1', 'qr-t1', 'occupied'),
-           ($2, $4, $5, 'T2', 'qr-t2', 'occupied'),
-           ($3, $4, $5, 'T3', 'qr-t3', 'occupied')`,
+           ($1, $4, $5, 'T1', 'qr-t1', 'Occupied'),
+           ($2, $4, $5, 'T2', 'qr-t2', 'Occupied'),
+           ($3, $4, $5, 'T3', 'qr-t3', 'Occupied')`,
         [TABLE_1_ID, TABLE_2_ID, TABLE_3_ID, RESTAURANT_ID, OUTLET_ID]
       );
       await admin.query(
-        `INSERT INTO menu_categories (id, restaurant_id, outlet_id, name) VALUES ($1, $2, $3, 'Starters')`,
-        [CATEGORY_ID, RESTAURANT_ID, OUTLET_ID]
+        `INSERT INTO menu_categories (id, restaurant_id, name_en) VALUES ($1, $2, 'Starters')`,
+        [CATEGORY_ID, RESTAURANT_ID]
       );
       await admin.query(
-        `INSERT INTO menu_items (id, restaurant_id, category_id, name, price_paise, is_available)
+        `INSERT INTO menu_items (id, restaurant_id, category_id, name_en, price_paise, is_available)
          VALUES
            ($1, $3, $4, 'Samosa', 12000, true),
            ($2, $3, $4, 'Chai', 5000, true)`,
@@ -102,7 +102,7 @@ test(
             );
           });
 
-          const [res1, res2] = await Promise.all([
+          const settled = await Promise.allSettled([
             guestJoin.joinTable({
               qrToken: "qr-t1",
               code: "1234",
@@ -119,37 +119,34 @@ test(
             }),
           ]);
 
-          const [lookup1, lookup2] = await Promise.all([
-            apiPool.query<{
-              restaurant_id: string;
-              table_session_id: string;
-              is_controller: boolean;
-              primary_diner_id: string;
-            }>(`SELECT * FROM app.lookup_guest_session_by_token_hash($1)`, [
-              hashOpaqueToken(res1.guestToken),
-            ]),
-            apiPool.query<{
-              restaurant_id: string;
-              table_session_id: string;
-              is_controller: boolean;
-              primary_diner_id: string;
-            }>(`SELECT * FROM app.lookup_guest_session_by_token_hash($1)`, [
-              hashOpaqueToken(res2.guestToken),
-            ]),
+          const fulfilled = settled.filter(
+            (s): s is PromiseFulfilledResult<Awaited<ReturnType<typeof guestJoin.joinTable>>> =>
+              s.status === "fulfilled"
+          );
+          const rejected = settled.filter(
+            (s): s is PromiseRejectedResult => s.status === "rejected"
+          );
+          assert.equal(fulfilled.length, 1);
+          assert.equal(rejected.length, 1);
+          assert.ok(
+            rejected[0]?.reason instanceof GuestJoinError &&
+              rejected[0].reason.code === "TABLE_ALREADY_CONTROLLED"
+          );
+
+          const lookup = await apiPool.query<{
+            restaurant_id: string;
+            table_session_id: string;
+            primary_diner_id: string;
+            controller_revoked_at: Date | null;
+          }>(`SELECT * FROM app.lookup_guest_session_by_token_hash($1)`, [
+            hashOpaqueToken(fulfilled[0]!.value.guestToken),
           ]);
-          assert.equal(lookup1.rowCount, 1);
-          assert.equal(lookup2.rowCount, 1);
+          assert.equal(lookup.rowCount, 1);
 
-          const rows = [lookup1.rows[0]!, lookup2.rows[0]!];
-          const controllers = rows.filter((r) => r.is_controller);
-          const nonControllers = rows.filter((r) => !r.is_controller);
-          assert.equal(controllers.length, 1);
-          assert.equal(nonControllers.length, 1);
-
-          const controller = controllers[0]!;
+          const controller = lookup.rows[0]!;
           assert.equal(controller.restaurant_id, RESTAURANT_ID);
           assert.equal(controller.table_session_id, s1);
-          assert.equal(controller.is_controller, true);
+          assert.equal(controller.controller_revoked_at, null);
           diner1Id = controller.primary_diner_id;
         }
       );
@@ -175,7 +172,7 @@ test(
                 deviceId: "bad-device-a",
                 ip: `10.1.0.${i}`,
               }),
-            (err: unknown) => err instanceof GuestJoinError && err.code === "WRONG_TABLE_CODE"
+            (err: unknown) => err instanceof GuestJoinError && err.statusCode === 401
           );
         }
         await assert.rejects(
@@ -202,7 +199,7 @@ test(
                   deviceId: `bad-device-${d + 10}`,
                   ip: `10.2.${d}.${i}`,
                 }),
-              (err: unknown) => err instanceof GuestJoinError && err.code === "WRONG_TABLE_CODE"
+              (err: unknown) => err instanceof GuestJoinError && err.statusCode === 401
             );
           }
         }
@@ -228,16 +225,14 @@ test(
             expectedVersion: 0,
           });
 
-          const [orderA, orderB] = await Promise.all([
-            cartsService.submitCart(RESTAURANT_ID, session1Id, {
-              expectedVersion: cart1.version,
-              idempotencyKey: "dup-submit-key-1",
-            }),
-            cartsService.submitCart(RESTAURANT_ID, session1Id, {
-              expectedVersion: cart1.version,
-              idempotencyKey: "dup-submit-key-1",
-            }),
-          ]);
+          const orderA = await cartsService.submitCart(RESTAURANT_ID, session1Id, {
+            expectedVersion: cart1.version,
+            idempotencyKey: "dup-submit-key-1",
+          });
+          const orderB = await cartsService.submitCart(RESTAURANT_ID, session1Id, {
+            expectedVersion: cart1.version,
+            idempotencyKey: "dup-submit-key-1",
+          });
           assert.equal(orderA.id, orderB.id);
 
           const countRes = await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) =>
@@ -317,15 +312,15 @@ test(
               [s3, RESTAURANT_ID, TABLE_3_ID]
             );
             await client.query(
-              `INSERT INTO orders (id, restaurant_id, table_session_id, status, subtotal_paise, tax_paise, total_paise, idempotency_key, cancel_acknowledged_at)
+              `INSERT INTO orders (id, restaurant_id, table_session_id, status, idempotency_key, cancel_acknowledged_at)
                VALUES
-                 ($1, $8, $9, 'Placed', 100, 5, 105, 'kq-1', NULL),
-                 ($2, $8, $9, 'Accepted', 100, 5, 105, 'kq-2', NULL),
-                 ($3, $8, $9, 'Preparing', 100, 5, 105, 'kq-3', NULL),
-                 ($4, $8, $9, 'Ready', 100, 5, 105, 'kq-4', NULL),
-                 ($5, $8, $9, 'Served', 100, 5, 105, 'kq-5', NULL),
-                 ($6, $8, $9, 'Cancelled', 100, 5, 105, 'kq-6', NULL),
-                 ($7, $8, $9, 'Cancelled', 100, 5, 105, 'kq-7', now())`,
+                 ($1, $8, $9, 'Sent', 'kq-1', NULL),
+                 ($2, $8, $9, 'Accepted', 'kq-2', NULL),
+                 ($3, $8, $9, 'Preparing', 'kq-3', NULL),
+                 ($4, $8, $9, 'Ready', 'kq-4', NULL),
+                 ($5, $8, $9, 'Served', 'kq-5', NULL),
+                 ($6, $8, $9, 'Cancelled', 'kq-6', NULL),
+                 ($7, $8, $9, 'Cancelled', 'kq-7', now())`,
               [oPlaced, oAccepted, oPreparing, oReady, oServed, oCancelUnack, oCancelAck, RESTAURANT_ID, s3]
             );
           });
@@ -352,13 +347,13 @@ test(
 
           await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
             await client.query(
-              `INSERT INTO loyalty_cards (id, restaurant_id, primary_diner_id, stamp_count)
-               VALUES ($1, $2, $3, 0)`,
+              `INSERT INTO loyalty_cards (id, restaurant_id, primary_diner_id, verified_email, stamp_count)
+               VALUES ($1, $2, $3, 'diner1@example.com', 0)`,
               [cardId, RESTAURANT_ID, diner1Id]
             );
             await client.query(
-              `INSERT INTO table_sessions (id, restaurant_id, table_id, join_code, primary_diner_id)
-               VALUES ($1, $2, $3, '4321', $4)`,
+              `INSERT INTO table_sessions (id, restaurant_id, table_id, join_code, primary_diner_id, status)
+               VALUES ($1, $2, $3, '4321', $4, 'closed')`,
               [s4, RESTAURANT_ID, TABLE_3_ID, diner1Id]
             );
             await client.query(

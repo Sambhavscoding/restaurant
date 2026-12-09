@@ -178,7 +178,7 @@ test(
       );
       if (!tableCheck.rows[0]?.exists) {
         await resetTestDatabase(admin);
-        await applyMigrations(admin, { from: 1, upTo: 17 });
+        await applyMigrations(admin, { from: 1, upTo: 18 });
       }
       await admin.query(
         `INSERT INTO restaurants (id, slug, name)
