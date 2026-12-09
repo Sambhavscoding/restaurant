@@ -1,0 +1,459 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { LoyaltyService, LoyaltyServiceError } from "./loyalty.service.js";
+
+const REST_ID = "11111111-1111-4111-8111-111111111111";
+const DINER_1 = "dddd1111-dddd-4ddd-8ddd-dddddddddddd";
+const BILL_1 = "bbbb1111-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
+const BILL_2 = "bbbb2222-bbbb-4bbb-8bbb-bbbbbbbbbbb2";
+const CARD_1 = "cccc1111-cccc-4ccc-8ccc-ccccccccccc1";
+
+function createLoyaltyMemoryPool() {
+  const diners = new Map<string, { id: string; phone_hash: string; phone_last4: string }>();
+  const offers = new Map<string, { bill_id: string; outcome: string }>();
+  const ratings = new Map<string, { score: number; privateFeedback: string | null }>();
+  const challenges: Array<{
+    id: string;
+    primary_diner_id: string;
+    email_normalized: string;
+    purpose: "enroll" | "access";
+    bill_id: string | null;
+    code_hmac: string;
+    wrong_attempts: number;
+    expires_at: Date;
+    consumed_at: Date | null;
+  }> = [];
+  const cards = new Map<
+    string,
+    {
+      id: string;
+      restaurant_id: string;
+      primary_diner_id: string;
+      verified_email: string;
+      stamp_count: number;
+      created_at: Date;
+    }
+  >();
+  const ledger: Array<{
+    id: string;
+    loyalty_card_id: string;
+    primary_diner_id: string;
+    bill_id: string;
+    earned_date: string;
+    delta: number;
+    created_at: Date;
+  }> = [];
+  const redemptions: Array<{
+    id: string;
+    loyalty_card_id: string;
+    bill_id: string;
+    reward_tier: "5_stamp" | "10_stamp";
+    idempotency_key: string;
+    redeemed_at: Date;
+  }> = [];
+  const paidBills = new Map<string, { id: string; status: string; primary_diner_id: string | null }>([
+    [BILL_1, { id: BILL_1, status: "paid", primary_diner_id: DINER_1 }],
+    [BILL_2, { id: BILL_2, status: "paid", primary_diner_id: DINER_1 }],
+  ]);
+  let seq = 0;
+
+  const client = {
+    query: async (sql: string, params?: unknown[]) => {
+      if (sql.includes("UPDATE bills") && sql.includes("SET loyalty_offer_outcome =")) {
+        const [billId, outcome] = params as [string, string];
+        const existing = offers.get(billId);
+        if (!existing || existing.outcome === "offered") {
+          offers.set(billId, { bill_id: billId, outcome });
+          return { rows: [{ loyalty_offer_outcome: outcome }] };
+        }
+        return { rows: [] };
+      }
+      if (sql.includes("SELECT loyalty_offer_outcome FROM bills")) {
+        const billId = String(params?.[0] ?? "");
+        if (!paidBills.has(billId)) return { rows: [] };
+        return { rows: [{ loyalty_offer_outcome: offers.get(billId)?.outcome ?? null }] };
+      }
+
+      if (sql.includes("UPDATE bills") && sql.includes("SET rating_score =")) {
+        const [billId, score, feedback] = params as [string, number, string | null];
+        if (!paidBills.has(billId) || ratings.has(billId)) return { rows: [] };
+        ratings.set(billId, { score, privateFeedback: feedback });
+        return { rows: [{ rating_score: score }] };
+      }
+      if (sql.includes("SELECT rating_score FROM bills")) {
+        const billId = String(params?.[0] ?? "");
+        if (!paidBills.has(billId)) return { rows: [] };
+        return { rows: [{ rating_score: ratings.get(billId)?.score ?? null }] };
+      }
+
+      if (sql.includes("INSERT INTO primary_diners")) {
+        const [, phoneHash, last4] = params as [string, string, string];
+        let existing = [...diners.values()].find((d) => d.phone_hash === phoneHash);
+        if (!existing) {
+          existing = { id: DINER_1, phone_hash: phoneHash, phone_last4: last4 };
+          diners.set(existing.id, existing);
+        }
+        return { rows: [{ id: existing.id }] };
+      }
+
+      if (sql.includes("SELECT id FROM primary_diners WHERE phone_hash = $1")) {
+        const phoneHash = String(params?.[0] ?? "");
+        const d = [...diners.values()].find((x) => x.phone_hash === phoneHash);
+        return { rows: d ? [{ id: d.id }] : [] };
+      }
+
+      if (sql.includes("SELECT id, verified_email FROM loyalty_cards")) {
+        const dinerId = String(params?.[0] ?? "");
+        const c = [...cards.values()].find((x) => x.primary_diner_id === dinerId);
+        return { rows: c ? [{ id: c.id, verified_email: c.verified_email }] : [] };
+      }
+
+      if (sql.includes("SELECT * FROM loyalty_cards WHERE primary_diner_id = $1")) {
+        const dinerId = String(params?.[0] ?? "");
+        const c = [...cards.values()].find((x) => x.primary_diner_id === dinerId);
+        return { rows: c ? [c] : [] };
+      }
+
+      if (sql.includes("SELECT * FROM loyalty_cards WHERE id = $1")) {
+        const id = String(params?.[0] ?? "");
+        const c = cards.get(id);
+        return { rows: c ? [c] : [] };
+      }
+
+      if (sql.includes("SELECT id FROM loyalty_cards WHERE primary_diner_id = $1 FOR UPDATE")) {
+        const dinerId = String(params?.[0] ?? "");
+        const c = [...cards.values()].find((x) => x.primary_diner_id === dinerId);
+        return { rows: c ? [{ id: c.id }] : [] };
+      }
+
+      if (sql.includes("INSERT INTO loyalty_otp_challenges")) {
+        const [, primary_diner_id, email_normalized, purpose, bill_id, code_hmac, expires_at] =
+          params as [string, string, string, "enroll" | "access", string | null, string, Date];
+        challenges.push({
+          id: `ch-${++seq}`,
+          primary_diner_id,
+          email_normalized,
+          purpose,
+          bill_id,
+          code_hmac,
+          wrong_attempts: 0,
+          expires_at,
+          consumed_at: null,
+        });
+        return { rows: [] };
+      }
+
+      if (sql.includes("FROM loyalty_otp_challenges")) {
+        const [dinerId, purpose] = params as [string, string];
+        const ch = [...challenges]
+          .reverse()
+          .find((c) => c.primary_diner_id === dinerId && c.purpose === purpose && !c.consumed_at);
+        return { rows: ch ? [ch] : [] };
+      }
+
+      if (sql.includes("UPDATE loyalty_otp_challenges SET wrong_attempts")) {
+        const id = String(params?.[0] ?? "");
+        const ch = challenges.find((c) => c.id === id)!;
+        ch.wrong_attempts += 1;
+        return { rows: [] };
+      }
+
+      if (sql.includes("UPDATE loyalty_otp_challenges SET consumed_at")) {
+        const id = String(params?.[0] ?? "");
+        const ch = challenges.find((c) => c.id === id)!;
+        ch.consumed_at = new Date();
+        return { rows: [] };
+      }
+
+      if (sql.includes("INSERT INTO loyalty_cards")) {
+        const [restaurant_id, primary_diner_id, verified_email] = params as [string, string, string];
+        const existing = [...cards.values()].find((x) => x.primary_diner_id === primary_diner_id);
+        if (!existing) {
+          cards.set(CARD_1, {
+            id: CARD_1,
+            restaurant_id,
+            primary_diner_id,
+            verified_email,
+            stamp_count: 5,
+            created_at: new Date(),
+          });
+        }
+        return { rows: [] };
+      }
+
+      if (sql.includes("FROM bills b") && sql.includes("JOIN table_sessions ts")) {
+        const billId = String(params?.[0] ?? "");
+        const b = paidBills.get(billId);
+        return { rows: b ? [b] : [] };
+      }
+
+      if (sql.includes("INSERT INTO stamp_ledger_entries")) {
+        const [, loyalty_card_id, primary_diner_id, bill_id] = params as [
+          string,
+          string,
+          string,
+          string,
+        ];
+        const today = new Date().toISOString().slice(0, 10);
+        const dup = ledger.find(
+          (l) => l.primary_diner_id === primary_diner_id && l.earned_date === today
+        );
+        if (dup) return { rows: [] };
+        const entry = {
+          id: `led-${++seq}`,
+          loyalty_card_id,
+          primary_diner_id,
+          bill_id,
+          earned_date: today,
+          delta: 1,
+          created_at: new Date(),
+        };
+        ledger.push(entry);
+        return { rows: [{ id: entry.id }] };
+      }
+
+      if (sql.includes("SET stamp_count = stamp_count + 1")) {
+        const cardId = String(params?.[0] ?? "");
+        cards.get(cardId)!.stamp_count += 1;
+        return { rows: [] };
+      }
+
+      if (sql.includes("SET stamp_count = stamp_count - $2")) {
+        const [cardId, cost] = params as [string, number];
+        const c = cards.get(cardId)!;
+        c.stamp_count -= cost;
+        return { rows: [c] };
+      }
+
+      if (sql.includes("FROM reward_redemptions") && sql.includes("idempotency_key = $2")) {
+        const [cardId, key] = params as [string, string];
+        const r = redemptions.find((x) => x.loyalty_card_id === cardId && x.idempotency_key === key);
+        return { rows: r ? [{ id: r.id }] : [] };
+      }
+
+      if (sql.includes("INSERT INTO reward_redemptions")) {
+        const [, loyalty_card_id, bill_id, reward_tier, idempotency_key] = params as [
+          string,
+          string,
+          string,
+          "5_stamp" | "10_stamp",
+          string,
+        ];
+        redemptions.push({
+          id: `red-${++seq}`,
+          loyalty_card_id,
+          bill_id,
+          reward_tier,
+          idempotency_key,
+          redeemed_at: new Date(),
+        });
+        return { rows: [] };
+      }
+
+      if (sql.includes("FROM stamp_ledger_entries") && sql.includes("WHERE loyalty_card_id")) {
+        const cardId = String(params?.[0] ?? "");
+        return { rows: ledger.filter((l) => l.loyalty_card_id === cardId) };
+      }
+
+      if (sql.includes("FROM reward_redemptions") && sql.includes("WHERE loyalty_card_id")) {
+        const cardId = String(params?.[0] ?? "");
+        return { rows: redemptions.filter((r) => r.loyalty_card_id === cardId) };
+      }
+
+      if (sql.includes("GROUP BY loyalty_offer_outcome")) {
+        const counts = new Map<string, number>();
+        for (const o of offers.values()) {
+          counts.set(o.outcome, (counts.get(o.outcome) ?? 0) + 1);
+        }
+        return { rows: [...counts.entries()].map(([outcome, cnt]) => ({ outcome, cnt })) };
+      }
+
+      if (sql.includes("SELECT COUNT(*)::int AS cnt FROM loyalty_cards")) {
+        return { rows: [{ cnt: cards.size }] };
+      }
+      if (sql.includes("returns_60d")) {
+        return { rows: [{ cnt: 1 }] };
+      }
+      if (sql.includes("SELECT COUNT(*)::int AS cnt FROM stamp_ledger_entries")) {
+        return { rows: [{ cnt: ledger.length }] };
+      }
+      if (sql.includes("SELECT COUNT(*)::int AS cnt FROM reward_redemptions")) {
+        return { rows: [{ cnt: redemptions.length }] };
+      }
+      if (sql.includes("FROM orders WHERE status = 'Served'")) {
+        return { rows: [{ cnt: 3 }] };
+      }
+      if (sql.includes("WHERE rating_score IS NOT NULL")) {
+        const scores = [...ratings.values()].map((r) => r.score);
+        if (scores.length === 0) return { rows: [{ cnt: 0, avg_score: null }] };
+        const avg = (scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(2);
+        return { rows: [{ cnt: scores.length, avg_score: avg }] };
+      }
+
+      return { rows: [] };
+    },
+    release: () => {},
+  };
+
+  const pool = {
+    connect: async () => client,
+    query: async (sql: string) => {
+      if (sql.includes("lookup_restaurant_by_slug")) {
+        return { rows: [{ restaurant_id: REST_ID, restaurant_name: "Bistro Demo" }] };
+      }
+      return { rows: [] };
+    },
+  };
+
+  return { pool, cards };
+}
+
+test("LoyaltyService handles offer decline -> later-visit email OTP enroll, daily stamp cap, idempotent redemption, and observational pilot report", async () => {
+  const { pool, cards } = createLoyaltyMemoryPool();
+  const sentCodes: string[] = [];
+  const service = new LoyaltyService(
+    pool as never,
+    {
+      sendStaffOtpEmail: async (payload) => {
+        sentCodes.push(payload.code);
+      },
+    },
+    "test-otp-secret",
+    "test-phone-secret"
+  );
+
+  // 1. Customer declines offer on first visit (idempotent repeat, rejects conflicting change)
+  const declined = await service.recordOfferOutcome({
+    restaurantId: REST_ID,
+    primaryDinerId: DINER_1,
+    billId: BILL_1,
+    outcome: "declined",
+  });
+  assert.equal(declined.outcome, "declined");
+  const declinedAgain = await service.recordOfferOutcome({
+    restaurantId: REST_ID,
+    primaryDinerId: DINER_1,
+    billId: BILL_1,
+    outcome: "declined",
+  });
+  assert.equal(declinedAgain.outcome, "declined");
+  await assert.rejects(
+    () =>
+      service.recordOfferOutcome({
+        restaurantId: REST_ID,
+        primaryDinerId: DINER_1,
+        billId: BILL_1,
+        outcome: "accepted",
+      }),
+    (err: unknown) => err instanceof LoyaltyServiceError && err.code === "OFFER_ALREADY_DECIDED"
+  );
+  // Second bill accepts offer -> acceptance rate = 0.5
+  await service.recordOfferOutcome({
+    restaurantId: REST_ID,
+    primaryDinerId: DINER_1,
+    billId: BILL_2,
+    outcome: "accepted",
+  });
+  assert.equal(cards.size, 0);
+
+  // 2. Customer enrolls on a later visit via email OTP; card is NOT created before OTP verify
+  await service.requestOtp({
+    restaurantSlug: "bistro-demo",
+    phone: "9876543210",
+    email: "diner@example.com",
+    purpose: "enroll",
+  });
+  assert.equal(sentCodes.length, 1);
+  assert.equal(cards.size, 0);
+
+  // Wrong OTP rejected
+  await assert.rejects(
+    () =>
+      service.verifyOtp({
+        restaurantSlug: "bistro-demo",
+        phone: "9876543210",
+        code: "000000",
+        purpose: "enroll",
+      }),
+    (err: unknown) => err instanceof LoyaltyServiceError && err.code === "INVALID_OTP"
+  );
+
+  // Correct OTP creates card
+  const verified = await service.verifyOtp({
+    restaurantSlug: "bistro-demo",
+    phone: "9876543210",
+    code: sentCodes[0]!,
+    purpose: "enroll",
+  });
+  assert.equal(cards.size, 1);
+  assert.equal(verified.card.verifiedEmail, "diner@example.com");
+  assert.match(verified.card.configNotice, /post-pitch/i);
+
+  // 3. Daily stamp cap: 1st paid bill issues stamp, 2nd paid bill same day does NOT
+  const s1 = await service.issueStampForPaidBill(REST_ID, BILL_1);
+  assert.equal(s1.issued, true);
+  const s2 = await service.issueStampForPaidBill(REST_ID, BILL_2);
+  assert.equal(s2.issued, false);
+
+  const afterStamps = await service.getCard(REST_ID, verified.card.id);
+  assert.equal(afterStamps.stampCount, 6);
+
+  // 4. Idempotent 5-stamp redemption
+  const r1 = await service.redeemReward({
+    restaurantId: REST_ID,
+    loyaltyCardId: verified.card.id,
+    billId: BILL_1,
+    rewardTier: "5_stamp",
+    idempotencyKey: "redeem-key-1",
+  });
+  assert.equal(r1.stampCount, 1);
+
+  const r2 = await service.redeemReward({
+    restaurantId: REST_ID,
+    loyaltyCardId: verified.card.id,
+    billId: BILL_1,
+    rewardTier: "5_stamp",
+    idempotencyKey: "redeem-key-1",
+  });
+  assert.equal(r2.stampCount, 1);
+  assert.equal(r2.redemptions.length, 1);
+
+  // 4b. One rating per bill: idempotent repeat succeeds, conflicting score throws 409
+  const rate1 = await service.submitRating({
+    restaurantId: REST_ID,
+    billId: BILL_1,
+    score: 5,
+    privateFeedback: "Great service!",
+  });
+  assert.equal(rate1.ok, true);
+  assert.equal(rate1.score, 5);
+
+  const rateRepeat = await service.submitRating({
+    restaurantId: REST_ID,
+    billId: BILL_1,
+    score: 5,
+  });
+  assert.equal(rateRepeat.ok, true);
+
+  await assert.rejects(
+    () =>
+      service.submitRating({
+        restaurantId: REST_ID,
+        billId: BILL_1,
+        score: 3,
+      }),
+    (err: unknown) => err instanceof LoyaltyServiceError && err.code === "BILL_ALREADY_RATED"
+  );
+
+  // 5. Observational-only pilot report
+  const pilot = await service.getPilotReport(REST_ID);
+  assert.equal(pilot.offersDeclined, 1);
+  assert.equal(pilot.offersAccepted, 1);
+  assert.equal(pilot.offerAcceptanceRate, 0.5);
+  assert.equal(pilot.ratingsCount, 1);
+  assert.equal(pilot.averageRating, 5);
+  assert.equal(pilot.enrolledDinersCount, 1);
+  assert.equal(pilot.stampsIssuedCount, 1);
+  assert.equal(pilot.redemptionsCount, 1);
+  assert.match(pilot.observationNotice, /Observational measures only/i);
+});

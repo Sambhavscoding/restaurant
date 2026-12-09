@@ -1,0 +1,562 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import type { AddressInfo } from "node:net";
+import { createApp } from "../../app.js";
+import { loadApiConfig } from "../../config/env.js";
+import { STAFF_SESSION_COOKIE_NAME } from "../../middleware/staff-auth.middleware.js";
+import { BillingService } from "./billing.service.js";
+import {
+  TEST_SIMULATOR_WEBHOOK_SECRET,
+  TestPaymentSimulatorAdapter,
+} from "../payments/payment-gateway.adapter.js";
+import { PaymentsService, PaymentsServiceError } from "../payments/payments.service.js";
+
+const REST_ID = "11111111-1111-4111-8111-111111111111";
+const ADMIN_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const SESSION_1 = "22222222-2222-4222-8222-222222222221";
+const SESSION_2 = "22222222-2222-4222-8222-222222222222";
+const TABLE_1 = "33333333-3333-4333-8333-333333333331";
+const TABLE_2 = "33333333-3333-4333-8333-333333333332";
+
+interface BillMem {
+  id: string;
+  restaurant_id: string;
+  table_session_id: string;
+  subtotal_paise: number;
+  tax_paise: number;
+  total_paise: number;
+  status: "open" | "paid";
+  paid_method: "cash" | "upi" | "card" | null;
+  paid_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+interface AttemptMem {
+  id: string;
+  restaurant_id: string;
+  bill_id: string;
+  method: "cash" | "upi" | "card";
+  amount_paise: number;
+  status: "pending" | "succeeded" | "failed" | "expired";
+  provider: string;
+  provider_payment_id: string | null;
+  idempotency_key: string;
+  expires_at: Date | null;
+  failure_reason: string | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+function createBillingMemoryPool() {
+  const sessions = new Map<
+    string,
+    { id: string; table_id: string; table_number: string; status: string; gst_rate_bps: number; closed_at: Date | null }
+  >([
+    [SESSION_1, { id: SESSION_1, table_id: TABLE_1, table_number: "T1", status: "active", gst_rate_bps: 500, closed_at: null }],
+    [SESSION_2, { id: SESSION_2, table_id: TABLE_2, table_number: "T2", status: "active", gst_rate_bps: 500, closed_at: null }],
+  ]);
+
+  const tables = new Map<string, { id: string; status: string }>([
+    [TABLE_1, { id: TABLE_1, status: "Occupied" }],
+    [TABLE_2, { id: TABLE_2, status: "Occupied" }],
+  ]);
+
+  const orders: Array<{ table_session_id: string; status: string; subtotal_paise: number }> = [
+    { table_session_id: SESSION_1, status: "Accepted", subtotal_paise: 20000 },
+    { table_session_id: SESSION_1, status: "Served", subtotal_paise: 10000 },
+    { table_session_id: SESSION_1, status: "Cancelled", subtotal_paise: 50000 },
+    { table_session_id: SESSION_2, status: "Accepted", subtotal_paise: 40000 },
+  ];
+
+  const bills = new Map<string, BillMem>();
+  const attempts = new Map<string, AttemptMem>();
+  const webhookEvents = new Set<string>();
+  let seq = 0;
+
+  const client = {
+    query: async (sql: string, params?: unknown[]) => {
+      if (sql.includes("FROM table_sessions ts") && sql.includes("FOR UPDATE OF ts")) {
+        const sid = String(params?.[0] ?? "");
+        const s = sessions.get(sid);
+        return { rows: s ? [s] : [] };
+      }
+
+      if (sql.includes("SELECT * FROM bills WHERE table_session_id = $1")) {
+        const sid = String(params?.[0] ?? "");
+        const b = [...bills.values()].find((x) => x.table_session_id === sid);
+        return { rows: b ? [b] : [] };
+      }
+
+      if (sql.includes("SELECT * FROM bills WHERE id = $1")) {
+        const id = String(params?.[0] ?? "");
+        const b = bills.get(id);
+        return { rows: b ? [b] : [] };
+      }
+
+      if (sql.includes("COALESCE(SUM(oi.unit_price_paise * oi.quantity), 0)")) {
+        const sid = String(params?.[0] ?? "");
+        const sum = orders
+          .filter(
+            (o) =>
+              o.table_session_id === sid &&
+              ["Accepted", "Preparing", "Ready", "Served"].includes(o.status)
+          )
+          .reduce((acc, o) => acc + o.subtotal_paise, 0);
+        return { rows: [{ subtotal_paise: sum }] };
+      }
+
+      if (sql.includes("INSERT INTO bills")) {
+        const [restaurant_id, table_session_id, subtotal_paise, tax_paise, total_paise] = params as [
+          string,
+          string,
+          number,
+          number,
+          number,
+        ];
+        const existing = [...bills.values()].find((x) => x.table_session_id === table_session_id);
+        if (existing) {
+          existing.subtotal_paise = subtotal_paise;
+          existing.tax_paise = tax_paise;
+          existing.total_paise = total_paise;
+          existing.updated_at = new Date();
+          return { rows: [existing] };
+        }
+        const id = `bill-${++seq}`;
+        const row: BillMem = {
+          id,
+          restaurant_id,
+          table_session_id,
+          subtotal_paise,
+          tax_paise,
+          total_paise,
+          status: "open",
+          paid_method: null,
+          paid_at: null,
+          created_at: new Date(),
+          updated_at: new Date(),
+        };
+        bills.set(id, row);
+        return { rows: [row] };
+      }
+
+      if (sql.includes("FROM payment_attempts") && sql.includes("WHERE bill_id = ANY")) {
+        const billIds = (params?.[0] as string[]) ?? [];
+        return {
+          rows: [...attempts.values()]
+            .filter((a) => billIds.includes(a.bill_id))
+            .sort((a, b) => b.created_at.getTime() - a.created_at.getTime()),
+        };
+      }
+
+      if (sql.includes("SELECT * FROM payment_attempts WHERE bill_id = $1 AND idempotency_key = $2")) {
+        const [billId, key] = params as [string, string];
+        const a = [...attempts.values()].find((x) => x.bill_id === billId && x.idempotency_key === key);
+        return { rows: a ? [a] : [] };
+      }
+
+      if (sql.includes("SELECT id, status FROM payment_attempts") || sql.includes("SELECT id FROM payment_attempts")) {
+        const billId = String(params?.[0] ?? "");
+        const a = [...attempts.values()].find(
+          (x) => x.bill_id === billId && (x.status === "pending" || x.status === "succeeded")
+        );
+        return { rows: a ? [{ id: a.id, status: a.status }] : [] };
+      }
+
+      if (sql.includes("INSERT INTO payment_attempts")) {
+        const isCash = sql.includes("'cash', 'succeeded'");
+        if (isCash) {
+          const [restaurant_id, bill_id, amount_paise, idempotency_key] = params as [
+            string,
+            string,
+            number,
+            string,
+          ];
+          const id = `att-${++seq}`;
+          const row: AttemptMem = {
+            id,
+            restaurant_id,
+            bill_id,
+            method: "cash",
+            amount_paise,
+            status: "succeeded",
+            provider: "cash_register",
+            provider_payment_id: null,
+            idempotency_key,
+            expires_at: null,
+            failure_reason: null,
+            created_at: new Date(),
+            updated_at: new Date(),
+          };
+          attempts.set(id, row);
+          return { rows: [row] };
+        }
+        const [restaurant_id, bill_id, method, amount_paise, provider, provider_payment_id, idempotency_key, expires_at] =
+          params as [string, string, "upi" | "card", number, string, string, string, Date];
+        const id = `att-${++seq}`;
+        const row: AttemptMem = {
+          id,
+          restaurant_id,
+          bill_id,
+          method,
+          amount_paise,
+          status: "pending",
+          provider,
+          provider_payment_id,
+          idempotency_key,
+          expires_at,
+          failure_reason: null,
+          created_at: new Date(),
+          updated_at: new Date(),
+        };
+        attempts.set(id, row);
+        return { rows: [row] };
+      }
+
+      if (sql.includes("INSERT INTO payment_webhook_events")) {
+        const [, provider, eventId] = params as [string, string, string];
+        const k = `${provider}:${eventId}`;
+        if (webhookEvents.has(k)) return { rows: [] };
+        webhookEvents.add(k);
+        return { rows: [{ id: `wh-${++seq}` }] };
+      }
+
+      if (sql.includes("SELECT * FROM payment_attempts WHERE id = $1 FOR UPDATE")) {
+        const id = String(params?.[0] ?? "");
+        const a = attempts.get(id);
+        return { rows: a ? [a] : [] };
+      }
+
+      if (sql.includes("UPDATE payment_attempts SET status = 'succeeded'")) {
+        const id = String(params?.[0] ?? "");
+        const a = attempts.get(id)!;
+        a.status = "succeeded";
+        a.updated_at = new Date();
+        return { rows: [a] };
+      }
+
+      if (sql.includes("UPDATE payment_attempts") && sql.includes("SET status = $2")) {
+        const [id, status, reason] = params as [string, "failed" | "expired", string | null];
+        const a = attempts.get(id)!;
+        a.status = status;
+        a.failure_reason = reason;
+        a.updated_at = new Date();
+        return { rows: [a] };
+      }
+
+      if (sql.includes("UPDATE bills") && sql.includes("SET status = 'paid'")) {
+        const [billId, method] = params as [string, "cash" | "upi" | "card"];
+        const b = bills.get(billId)!;
+        b.status = "paid";
+        b.paid_method = method;
+        b.paid_at = new Date();
+        b.updated_at = new Date();
+        return { rows: [b] };
+      }
+
+      if (sql.includes("UPDATE table_sessions") && sql.includes("SET status = 'closed'")) {
+        const sid = String(params?.[0] ?? "");
+        const s = sessions.get(sid)!;
+        s.status = "closed";
+        s.closed_at = new Date();
+        return { rows: [{ table_id: s.table_id }] };
+      }
+
+      if (sql.includes("UPDATE tables") && sql.includes("Needs cleaning")) {
+        const tid = String(params?.[0] ?? "");
+        tables.get(tid)!.status = "Needs cleaning";
+        return { rows: [] };
+      }
+
+      if (sql.includes("GROUP BY paid_method")) {
+        const byMethod = new Map<"cash" | "upi" | "card", { count: number; total: number }>();
+        for (const b of bills.values()) {
+          if (b.status === "paid" && b.paid_method) {
+            const cur = byMethod.get(b.paid_method) ?? { count: 0, total: 0 };
+            cur.count += 1;
+            cur.total += b.total_paise;
+            byMethod.set(b.paid_method, cur);
+          }
+        }
+        return {
+          rows: [...byMethod.entries()].map(([paid_method, v]) => ({
+            paid_method,
+            cnt: v.count,
+            total: v.total,
+          })),
+        };
+      }
+
+      if (sql.includes("FROM payment_attempts") && sql.includes("GROUP BY status")) {
+        const map = new Map<string, { count: number; total: number }>();
+        for (const a of attempts.values()) {
+          if (a.status === "pending" || a.status === "failed") {
+            const cur = map.get(a.status) ?? { count: 0, total: 0 };
+            cur.count += 1;
+            cur.total += a.amount_paise;
+            map.set(a.status, cur);
+          }
+        }
+        return {
+          rows: [...map.entries()].map(([status, v]) => ({
+            status,
+            cnt: v.count,
+            total: v.total,
+          })),
+        };
+      }
+
+      return { rows: [] };
+    },
+    release: () => {},
+  };
+
+  const pool = {
+    connect: async () => client,
+    query: async (sql: string, params?: unknown[]) => {
+      if (sql.includes("lookup_payment_attempt_by_provider_id")) {
+        const pid = String(params?.[0] ?? "");
+        const a = [...attempts.values()].find((x) => x.provider_payment_id === pid);
+        return {
+          rows: a
+            ? [
+                {
+                  attempt_id: a.id,
+                  restaurant_id: a.restaurant_id,
+                  bill_id: a.bill_id,
+                  amount_paise: a.amount_paise,
+                  status: a.status,
+                },
+              ]
+            : [],
+        };
+      }
+      return { rows: [] };
+    },
+  };
+
+  return { pool, sessions, tables, bills, attempts };
+}
+
+test("BillingService & PaymentsService enforce full-bill payments, pending locks, webhook matching, cash verification, session close, and daily report", async () => {
+  assert.throws(() => new TestPaymentSimulatorAdapter("live"));
+
+  const { pool, sessions, tables } = createBillingMemoryPool();
+  const billingService = new BillingService(pool as never);
+  const gateway = new TestPaymentSimulatorAdapter("test_only", TEST_SIMULATOR_WEBHOOK_SECRET);
+  const paidEvents: string[] = [];
+  const paymentsService = new PaymentsService(pool as never, gateway, billingService, {
+    onBillPaid: (e) => {
+      paidEvents.push(`${e.billId}:${e.paidMethod}`);
+    },
+  });
+
+  // 1. Bill excludes Cancelled order (only 20000 + 10000 = 30000 + 5% GST 1500 = 31500)
+  const bill1 = await billingService.recalculateAndGetBill(REST_ID, SESSION_1);
+  assert.equal(bill1.subtotalPaise, 30000);
+  assert.equal(bill1.taxPaise, 1500);
+  assert.equal(bill1.totalPaise, 31500);
+
+  // 2. Partial payment and cash-via-online rejected
+  await assert.rejects(
+    () =>
+      paymentsService.createOnlineAttempt({
+        restaurantId: REST_ID,
+        tableSessionId: SESSION_1,
+        method: "upi",
+        amountPaise: 10000,
+        idempotencyKey: "k-partial",
+      }),
+    (err: unknown) => err instanceof PaymentsServiceError && err.code === "PARTIAL_PAYMENT_NOT_ALLOWED"
+  );
+  await assert.rejects(
+    () =>
+      paymentsService.createOnlineAttempt({
+        restaurantId: REST_ID,
+        tableSessionId: SESSION_1,
+        method: "cash",
+        amountPaise: 31500,
+        idempotencyKey: "k-cash",
+      }),
+    (err: unknown) => err instanceof PaymentsServiceError && err.code === "INVALID_PAYMENT_METHOD"
+  );
+
+  // 3. Pending online attempt blocks other attempts & cash verification
+  const attempt1 = await paymentsService.createOnlineAttempt({
+    restaurantId: REST_ID,
+    tableSessionId: SESSION_1,
+    method: "upi",
+    amountPaise: 31500,
+    idempotencyKey: "k-upi-1",
+  });
+  assert.equal(attempt1.status, "pending");
+
+  await assert.rejects(
+    () =>
+      paymentsService.createOnlineAttempt({
+        restaurantId: REST_ID,
+        tableSessionId: SESSION_1,
+        method: "card",
+        amountPaise: 31500,
+        idempotencyKey: "k-card-2",
+      }),
+    (err: unknown) => err instanceof PaymentsServiceError && err.code === "PAYMENT_ATTEMPT_PENDING"
+  );
+  await assert.rejects(
+    () =>
+      paymentsService.verifyCashPayment({
+        restaurantId: REST_ID,
+        adminStaffId: ADMIN_ID,
+        billId: bill1.id,
+        idempotencyKey: "k-cash-blocked",
+      }),
+    (err: unknown) => err instanceof PaymentsServiceError && err.code === "PAYMENT_PENDING"
+  );
+
+  // 4. Failed attempt via reconcile permits retry
+  const failedAttempt = await paymentsService.reconcileAttempt({
+    restaurantId: REST_ID,
+    attemptId: attempt1.id,
+    simulatedOutcome: "failed",
+  });
+  assert.equal(failedAttempt.status, "failed");
+
+  const attempt2 = await paymentsService.createOnlineAttempt({
+    restaurantId: REST_ID,
+    tableSessionId: SESSION_1,
+    method: "card",
+    amountPaise: 31500,
+    idempotencyKey: "k-card-retry",
+  });
+
+  // 5. Webhook signature & mismatch checks, then verified webhook settles bill & closes session
+  const badPayload = JSON.stringify({
+    eventId: "evt-1",
+    providerPaymentId: attempt2.providerPaymentId,
+    billId: bill1.id,
+    amountPaise: 999,
+    status: "succeeded",
+  });
+  await assert.rejects(
+    () =>
+      paymentsService.handleWebhook({
+        rawBody: badPayload,
+        signature: "bad-sig",
+        payload: JSON.parse(badPayload),
+      }),
+    (err: unknown) => err instanceof PaymentsServiceError && err.code === "INVALID_WEBHOOK_SIGNATURE"
+  );
+  await assert.rejects(
+    () =>
+      paymentsService.handleWebhook({
+        rawBody: badPayload,
+        signature: gateway.signWebhookPayload(badPayload),
+        payload: JSON.parse(badPayload),
+      }),
+    (err: unknown) => err instanceof PaymentsServiceError && err.code === "PAYMENT_MISMATCH"
+  );
+
+  const goodPayload = JSON.stringify({
+    eventId: "evt-2",
+    providerPaymentId: attempt2.providerPaymentId,
+    billId: bill1.id,
+    amountPaise: 31500,
+    status: "succeeded",
+  });
+  const whRes1 = await paymentsService.handleWebhook({
+    rawBody: goodPayload,
+    signature: gateway.signWebhookPayload(goodPayload),
+    payload: JSON.parse(goodPayload),
+  });
+  assert.equal(whRes1.status, "succeeded");
+  assert.equal(whRes1.deduplicated, false);
+
+  // Duplicate webhook event is deduplicated
+  const whRes2 = await paymentsService.handleWebhook({
+    rawBody: goodPayload,
+    signature: gateway.signWebhookPayload(goodPayload),
+    payload: JSON.parse(goodPayload),
+  });
+  assert.equal(whRes2.deduplicated, true);
+
+  assert.equal(sessions.get(SESSION_1)!.status, "closed");
+  assert.equal(tables.get(TABLE_1)!.status, "Needs cleaning");
+
+  // 6. Cash verification on SESSION_2
+  const bill2 = await billingService.recalculateAndGetBill(REST_ID, SESSION_2);
+  const cashRes = await paymentsService.verifyCashPayment({
+    restaurantId: REST_ID,
+    adminStaffId: ADMIN_ID,
+    billId: bill2.id,
+    idempotencyKey: "k-cash-2",
+  });
+  assert.equal(cashRes.bill.status, "paid");
+  assert.equal(cashRes.bill.paidMethod, "cash");
+  assert.equal(sessions.get(SESSION_2)!.status, "closed");
+  assert.equal(paidEvents.length, 2);
+
+  // 7. Daily report
+  const report = await billingService.getDailySalesReport(REST_ID);
+  assert.equal(report.paidBillCount, 2);
+  assert.equal(report.grossTotalPaise, 31500 + 42000);
+  assert.equal(report.byMethod.card.totalPaise, 31500);
+  assert.equal(report.byMethod.cash.totalPaise, 42000);
+  assert.equal(report.failedAttempts.count, 1);
+  assert.equal(report.notice, "external refunds not included");
+});
+
+test("Billing HTTP routes enforce admin-only report & cash verification", async () => {
+  const { pool } = createBillingMemoryPool();
+  const config = loadApiConfig({
+    NODE_ENV: "test",
+    PROTOTYPE_DATA_MODE: "dummy",
+    PAYMENT_MODE: "test_only",
+  });
+  let role: "waiter" | "admin" = "waiter";
+  const mockPool = {
+    ...pool,
+    query: async (sql: string, params?: unknown[]) => {
+      if (sql.includes("lookup_staff_session_by_token_hash")) {
+        return {
+          rows: [
+            {
+              session_id: "sess-1",
+              restaurant_id: REST_ID,
+              staff_id: ADMIN_ID,
+              email: `${role}@bistro.test`,
+              display_name: role,
+              role,
+              is_active: true,
+              expires_at: new Date(Date.now() + 3600_000),
+              revoked_at: null,
+            },
+          ],
+        };
+      }
+      return pool.query(sql, params);
+    },
+  };
+
+  const app = createApp(config, { pool: mockPool as never });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  const port = (server.address() as AddressInfo).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const waiterReport = await fetch(`${baseUrl}/api/admin/reports/daily`, {
+      headers: { Cookie: `${STAFF_SESSION_COOKIE_NAME}=tok` },
+    });
+    assert.equal(waiterReport.status, 403);
+
+    role = "admin";
+    const adminReport = await fetch(`${baseUrl}/api/admin/reports/daily`, {
+      headers: { Cookie: `${STAFF_SESSION_COOKIE_NAME}=tok` },
+    });
+    assert.equal(adminReport.status, 200);
+    const body = (await adminReport.json()) as { report: { notice: string } };
+    assert.equal(body.report.notice, "external refunds not included");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

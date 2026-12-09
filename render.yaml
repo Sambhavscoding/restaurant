@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: restaurant-api
+    runtime: node
+    plan: starter
+    buildCommand: npm install && npm run build --workspace=@restaurant/shared && npm run build --workspace=@restaurant/api
+    startCommand: npm run start --workspace=@restaurant/api
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: prototype
+      - key: PROTOTYPE_DATA_MODE
+        value: dummy
+      - key: PAYMENT_MODE
+        value: test_only
+      - key: PORT
+        value: "4000"
+      - key: FRONTEND_ORIGIN
+        sync: false
+      - key: SUPABASE_DB_URL
+        sync: false
+      - key: OTP_HMAC_SECRET
+        sync: false
+      - key: PHONE_HMAC_SECRET
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false

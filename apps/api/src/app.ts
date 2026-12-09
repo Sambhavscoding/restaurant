@@ -1,0 +1,266 @@
+import express, { type Express, type Request, type Response, type NextFunction } from "express";
+import cors from "cors";
+import type { Pool } from "pg";
+import type { ApiErrorResponse } from "@restaurant/shared";
+import type { ApiConfig } from "./config/env.js";
+import { createHealthRouter } from "./modules/health/health.routes.js";
+import { createPrototypeRouter } from "./modules/prototype/prototype.routes.js";
+import { createCsrfMiddleware } from "./middleware/csrf.js";
+import { createEmailSender, type EmailSender } from "./auth/email-sender.js";
+import {
+  StaffAuthService,
+  type SessionRevocationHook,
+} from "./auth/staff-auth.service.js";
+import { createStaffAuthRouter } from "./auth/staff-auth.routes.js";
+import { createStaffManagementRouter } from "./auth/staff.routes.js";
+import { SetupService } from "./modules/setup/setup.service.js";
+import { createSetupRouter } from "./modules/setup/setup.routes.js";
+import { MenuService, type MenuEventListener } from "./modules/menu/menu.service.js";
+import { createMenuRouter } from "./modules/menu/menu.routes.js";
+import { KitchenService, type KitchenEventListener } from "./modules/kitchen/kitchen.service.js";
+import { createKitchenRouter } from "./modules/kitchen/kitchen.routes.js";
+import { BillingService } from "./modules/billing/billing.service.js";
+import { createBillingRouter } from "./modules/billing/billing.routes.js";
+import {
+  TestPaymentSimulatorAdapter,
+  type PaymentGatewayAdapter,
+} from "./modules/payments/payment-gateway.adapter.js";
+import { RazorpaySandboxAdapter } from "./modules/payments/providers/razorpay/razorpay.adapter.js";
+import {
+  PaymentsService,
+  type PaymentEventListener,
+} from "./modules/payments/payments.service.js";
+import { createPaymentsRouter } from "./modules/payments/payments.routes.js";
+import { LoyaltyService } from "./modules/loyalty/loyalty.service.js";
+import { createLoyaltyRouter } from "./modules/loyalty/loyalty.routes.js";
+import { DummyBenchmarkAiAdapter, type AiOrderingModelAdapter } from "./modules/ai-ordering/ai-adapter.js";
+import { AiOrderingService } from "./modules/ai-ordering/ai-ordering.service.js";
+import { createAiOrderingRouter } from "./modules/ai-ordering/ai-ordering.routes.js";
+import { AuditService } from "./modules/audit/audit.service.js";
+import { createAuditRouter } from "./modules/audit/audit.routes.js";
+import { RecoveryService, type RecoveryEventListener } from "./modules/recovery/recovery.service.js";
+import { createRecoveryRouter } from "./modules/recovery/recovery.routes.js";
+import {
+  TableSessionsService,
+  type TableSessionEventListener,
+} from "./modules/tables/table-sessions.service.js";
+import { createTablesRouter } from "./modules/tables/tables.routes.js";
+import { GuestJoinService } from "./modules/guest-sessions/guest-join.service.js";
+import { createGuestJoinRouter } from "./modules/guest-sessions/guest-join.routes.js";
+import {
+  CartsService,
+  type CartEventListener,
+} from "./modules/carts/carts.service.js";
+import { createCartsRouter } from "./modules/carts/carts.routes.js";
+import {
+  OrdersService,
+  type OrderEventListener,
+} from "./modules/orders/orders.service.js";
+import { createOrdersRouter } from "./modules/orders/orders.routes.js";
+import {
+  ServiceRequestsService,
+  type ServiceRequestEventListener,
+} from "./modules/service-requests/service-requests.service.js";
+import { createServiceRequestsRouter } from "./modules/service-requests/service-requests.routes.js";
+import { WsTicketsService } from "./modules/ws-tickets/ws-tickets.service.js";
+import { createWsTicketsRouter } from "./modules/ws-tickets/ws-tickets.routes.js";
+
+export interface AppDependencies {
+  pool?: Pick<Pool, "connect" | "query">;
+  emailSender?: EmailSender;
+  onSessionsRevoked?: SessionRevocationHook;
+  tableSessionEvents?: TableSessionEventListener;
+  cartEvents?: CartEventListener;
+  orderEvents?: OrderEventListener;
+  serviceRequestEvents?: ServiceRequestEventListener;
+  kitchenEvents?: KitchenEventListener;
+  menuEvents?: MenuEventListener;
+  paymentEvents?: PaymentEventListener;
+  paymentGateway?: PaymentGatewayAdapter;
+  aiAdapter?: AiOrderingModelAdapter;
+  recoveryEvents?: RecoveryEventListener;
+}
+
+/**
+ * Creates the single modular TypeScript API application.
+ * All domain modules live in this single deployment (no microservices).
+ */
+export function createApp(config: ApiConfig, deps: AppDependencies = {}): Express {
+  const app = express();
+
+  app.disable("x-powered-by");
+  app.set("trust proxy", 1);
+
+  app.use(
+    cors({
+      origin: config.frontendOrigin,
+      credentials: true,
+    })
+  );
+
+  app.use(
+    express.json({
+      limit: "256kb",
+      verify: (req, _res, buf) => {
+        (req as Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    })
+  );
+  app.use(createCsrfMiddleware(config.frontendOrigin));
+
+  // Health & prototype status (never queries database)
+  app.use(createHealthRouter(config));
+  app.use(createPrototypeRouter(config));
+
+  // Staff authentication & provisioning (RO-03)
+  if (deps.pool) {
+    const otpSecret =
+      config.otpHmacSecret ??
+      (config.environment === "test" ? "test-only-hmac-secret-do-not-use-in-prod" : undefined);
+    if (!otpSecret) {
+      throw new Error("OTP_HMAC_SECRET is required when database pool is enabled.");
+    }
+    const emailSender = deps.emailSender ?? createEmailSender(config);
+    const authService = new StaffAuthService(
+      deps.pool,
+      emailSender,
+      otpSecret,
+      deps.onSessionsRevoked
+    );
+    app.use(createStaffAuthRouter(config, deps.pool, authService));
+    app.use(createStaffManagementRouter(deps.pool, authService));
+
+    const setupService = new SetupService(deps.pool);
+    app.use(createSetupRouter(deps.pool, setupService));
+
+    const menuService = new MenuService(deps.pool, deps.menuEvents);
+    app.use(createMenuRouter(deps.pool, menuService));
+
+    const kitchenService = new KitchenService(deps.pool, deps.kitchenEvents);
+    app.use(createKitchenRouter(deps.pool, kitchenService));
+
+    const phoneSecret =
+      config.phoneHmacSecret ??
+      (config.environment === "test" || config.environment === "development"
+        ? "dev-only-phone-hmac-secret-do-not-use-in-prod"
+        : undefined);
+    if (!phoneSecret) {
+      throw new Error("PHONE_HMAC_SECRET is required when database pool is enabled.");
+    }
+
+    const tableSessionsService = new TableSessionsService(
+      deps.pool,
+      phoneSecret,
+      deps.tableSessionEvents
+    );
+    app.use(createTablesRouter(deps.pool, tableSessionsService));
+
+    const guestJoinService = new GuestJoinService(
+      deps.pool,
+      phoneSecret,
+      deps.tableSessionEvents
+    );
+    app.use(createGuestJoinRouter(config, deps.pool, guestJoinService));
+
+    const recoveryService = new RecoveryService(deps.pool, deps.recoveryEvents);
+    app.use(createRecoveryRouter(deps.pool, recoveryService));
+    const isRecoveryActive = (restaurantId: string) =>
+      recoveryService.isRecoveryActive(restaurantId);
+
+    const auditService = new AuditService(deps.pool);
+    app.use(createAuditRouter(deps.pool, auditService));
+
+    const cartsService = new CartsService(
+      deps.pool,
+      menuService,
+      deps.cartEvents,
+      isRecoveryActive
+    );
+    app.use(createCartsRouter(deps.pool, cartsService));
+
+    const aiAdapter = deps.aiAdapter ?? new DummyBenchmarkAiAdapter();
+    const aiOrderingService = new AiOrderingService(menuService, cartsService, aiAdapter);
+    app.use(createAiOrderingRouter(deps.pool, aiOrderingService));
+
+    const ordersService = new OrdersService(
+      deps.pool,
+      menuService,
+      deps.orderEvents,
+      isRecoveryActive
+    );
+    app.use(createOrdersRouter(deps.pool, ordersService));
+
+    const serviceRequestsService = new ServiceRequestsService(
+      deps.pool,
+      deps.serviceRequestEvents
+    );
+    app.use(createServiceRequestsRouter(deps.pool, serviceRequestsService));
+
+    const wsTicketsService = new WsTicketsService(deps.pool);
+    app.use(createWsTicketsRouter(deps.pool, wsTicketsService));
+
+    const billingService = new BillingService(deps.pool);
+    app.use(createBillingRouter(deps.pool, billingService));
+
+    const loyaltyService = new LoyaltyService(
+      deps.pool,
+      emailSender,
+      otpSecret,
+      phoneSecret
+    );
+    app.use(createLoyaltyRouter(config, deps.pool, loyaltyService));
+
+    const paymentGateway =
+      deps.paymentGateway ??
+      (config.razorpayKeyId && config.razorpayKeySecret && config.razorpayWebhookSecret
+        ? new RazorpaySandboxAdapter({
+            keyId: config.razorpayKeyId,
+            keySecret: config.razorpayKeySecret,
+            webhookSecret: config.razorpayWebhookSecret,
+            flowMode: config.razorpayFlowMode,
+            paymentMode: config.paymentMode,
+          })
+        : new TestPaymentSimulatorAdapter(config.paymentMode));
+    const paymentsService = new PaymentsService(
+      deps.pool,
+      paymentGateway,
+      billingService,
+      {
+        onBillPaid: async (event) => {
+          await loyaltyService.issueStampForPaidBill(event.restaurantId, event.billId).catch((err) => {
+            console.error("[loyalty] stamp issuance failed:", err instanceof Error ? err.message : err);
+          });
+          if (deps.paymentEvents?.onBillPaid) {
+            await deps.paymentEvents.onBillPaid(event);
+          }
+        },
+      }
+    );
+    app.use(createPaymentsRouter(deps.pool, paymentsService));
+  }
+
+  // 404 handler
+  app.use((_req: Request, res: Response) => {
+    const body: ApiErrorResponse = {
+      error: {
+        code: "NOT_FOUND",
+        message: "Route not found",
+      },
+    };
+    res.status(404).json(body);
+  });
+
+  // Error handler (never leaks secrets or stack traces)
+  app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+    console.error("Unhandled API error:", err.message);
+    const body: ApiErrorResponse = {
+      error: {
+        code: "INTERNAL_ERROR",
+        message: "An unexpected error occurred",
+      },
+    };
+    res.status(500).json(body);
+  });
+
+  return app;
+}

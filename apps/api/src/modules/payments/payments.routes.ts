@@ -1,0 +1,207 @@
+import { Router, type NextFunction, type Request, type Response } from "express";
+import type { Pool } from "pg";
+import {
+  API_PATHS,
+  type ApiErrorResponse,
+  type CreateOnlinePaymentRequest,
+  type VerifyCashPaymentRequest,
+} from "@restaurant/shared";
+import {
+  GUEST_SESSION_COOKIE_NAME,
+  requireGuestAuth,
+} from "../../middleware/guest-auth.middleware.js";
+import {
+  parseCookies,
+  requireRole,
+  requireStaffAuth,
+  STAFF_SESSION_COOKIE_NAME,
+} from "../../middleware/staff-auth.middleware.js";
+import { BillingServiceError } from "../billing/billing.service.js";
+import { PaymentsService, PaymentsServiceError } from "./payments.service.js";
+
+function handlePaymentsError(err: unknown, res: Response, next: NextFunction): void {
+  if (err instanceof PaymentsServiceError || err instanceof BillingServiceError) {
+    const body: ApiErrorResponse = {
+      error: { code: err.code, message: err.message },
+    };
+    res.status(err.statusCode).json(body);
+    return;
+  }
+  next(err);
+}
+
+function runMiddleware(
+  middleware: (req: Request, res: Response, next: NextFunction) => Promise<void> | void,
+  req: Request,
+  res: Response
+): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (ok: boolean) => {
+      if (!settled) {
+        settled = true;
+        resolve(ok);
+      }
+    };
+    res.once("finish", () => done(false));
+    Promise.resolve(
+      middleware(req, res, (err?: unknown) => {
+        if (err) {
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
+          return;
+        }
+        done(true);
+      })
+    ).catch((err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+  });
+}
+
+export function createPaymentsRouter(
+  pool: Pick<Pool, "connect" | "query">,
+  paymentsService: PaymentsService
+): Router {
+  const router = Router();
+  const guestAuth = requireGuestAuth(pool);
+  const staffAuth = requireStaffAuth(pool);
+  const adminOnly = requireRole("admin");
+
+  // Guest controller or Admin can initiate an online (UPI/Card) payment attempt
+  router.post(
+    API_PATHS.PAYMENTS_ONLINE,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const cookies = parseCookies(req.headers.cookie);
+        const body = (req.body ?? {}) as Partial<CreateOnlinePaymentRequest>;
+
+        if (cookies[STAFF_SESSION_COOKIE_NAME]) {
+          const ok = await runMiddleware(staffAuth, req, res);
+          if (!ok) return;
+          const okRole = await runMiddleware(adminOnly, req, res);
+          if (!okRole || !req.staffSession) return;
+
+          const attempt = await paymentsService.createOnlineAttempt({
+            restaurantId: req.staffSession.restaurantId,
+            billId: body.billId,
+            method: String(body.method ?? ""),
+            amountPaise: Number(body.amountPaise ?? 0),
+            idempotencyKey: String(body.idempotencyKey ?? ""),
+          });
+          res.status(201).json({ attempt });
+          return;
+        }
+
+        if (cookies[GUEST_SESSION_COOKIE_NAME]) {
+          const ok = await runMiddleware(guestAuth, req, res);
+          if (!ok || !req.guestSession) return;
+
+          const attempt = await paymentsService.createOnlineAttempt({
+            restaurantId: req.guestSession.restaurantId,
+            tableSessionId: req.guestSession.tableSessionId,
+            method: String(body.method ?? ""),
+            amountPaise: Number(body.amountPaise ?? 0),
+            idempotencyKey: String(body.idempotencyKey ?? ""),
+          });
+          res.status(201).json({ attempt });
+          return;
+        }
+
+        const errBody: ApiErrorResponse = {
+          error: { code: "UNAUTHORIZED", message: "Authentication required." },
+        };
+        res.status(401).json(errBody);
+      } catch (err) {
+        handlePaymentsError(err, res, next);
+      }
+    }
+  );
+
+  // Admin-only cash payment verification
+  router.post(
+    `${API_PATHS.BILLING_ADMIN}/:billId/pay-cash`,
+    staffAuth,
+    adminOnly,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const body = (req.body ?? {}) as Partial<VerifyCashPaymentRequest>;
+        const result = await paymentsService.verifyCashPayment({
+          restaurantId: req.staffSession!.restaurantId,
+          adminStaffId: req.staffSession!.staffId,
+          billId: String(req.params.billId ?? ""),
+          idempotencyKey: String(body.idempotencyKey ?? ""),
+        });
+        res.json(result);
+      } catch (err) {
+        handlePaymentsError(err, res, next);
+      }
+    }
+  );
+
+  // Gateway status reconciliation (Admin or Guest controller)
+  router.post(
+    `${API_PATHS.PAYMENTS_RECONCILE}/:attemptId/reconcile`,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const cookies = parseCookies(req.headers.cookie);
+        let restaurantId: string | undefined;
+
+        if (cookies[STAFF_SESSION_COOKIE_NAME]) {
+          const ok = await runMiddleware(staffAuth, req, res);
+          if (!ok) return;
+          const okRole = await runMiddleware(adminOnly, req, res);
+          if (!okRole || !req.staffSession) return;
+          restaurantId = req.staffSession.restaurantId;
+        } else if (cookies[GUEST_SESSION_COOKIE_NAME]) {
+          const ok = await runMiddleware(guestAuth, req, res);
+          if (!ok || !req.guestSession) return;
+          restaurantId = req.guestSession.restaurantId;
+        } else {
+          res.status(401).json({
+            error: { code: "UNAUTHORIZED", message: "Authentication required." },
+          } satisfies ApiErrorResponse);
+          return;
+        }
+
+        const body = (req.body ?? {}) as { simulatedOutcome?: "succeeded" | "failed" | "expired" };
+        const attempt = await paymentsService.reconcileAttempt({
+          restaurantId,
+          attemptId: String(req.params.attemptId ?? ""),
+          simulatedOutcome: body.simulatedOutcome,
+        });
+        res.json({ attempt });
+      } catch (err) {
+        handlePaymentsError(err, res, next);
+      }
+    }
+  );
+
+  // Verified payment webhook inbox
+  router.post(
+    API_PATHS.PAYMENTS_WEBHOOK,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const rawBody =
+          (req as Request & { rawBody?: Buffer }).rawBody ?? JSON.stringify(req.body ?? {});
+        const signature =
+          req.header("x-razorpay-signature") ?? req.header("x-payment-signature");
+        const result = await paymentsService.handleWebhook({
+          rawBody,
+          signature,
+          payload: (req.body ?? {}) as Record<string, unknown>,
+        });
+        res.json(result);
+      } catch (err) {
+        handlePaymentsError(err, res, next);
+      }
+    }
+  );
+
+  return router;
+}

@@ -1,0 +1,285 @@
+# Restaurant QR Ordering and Loyalty System — Architecture
+
+**Status:** Architecture draft for owner review  
+**Related product brief:** `restaurant-repeat-visits.prd.md`  
+**Scope:** Version 1 for one independent dine-in restaurant, 15–20 tables. The application is structured as a multi-restaurant product, with strict restaurant data separation and one outlet per restaurant.
+
+## Status key
+
+- **Decided** — a requirement confirmed by the owner; treat it as fixed.
+- **Proposed** — a recommended technical choice that still needs approval.
+- **Open** — no decision has been made; do not assume an answer.
+
+## 1. Confirmed direction
+
+### Decided
+
+- Build a Next.js/TypeScript web application with a modular TypeScript backend and managed PostgreSQL. Keep it as one application, with no microservices.
+- For the pitch prototype, use Vercel frontend and Render backend on their default domains. Forward HTTP API calls through a Vercel rewrite so staff login cookies are same-origin; connect WebSockets directly to Render using the single-use ticket. Test the flow on real phones. Revisit hosting after the pitch.
+- Keep the existing 10-minute Cloudflare Cron Trigger health request for prototype testing; the endpoint must not query the database. Do not start on a Pro plan.
+- Use dummy data only, including for allergy testing, and test payment flows only. Never run prototype payments against real customers.
+- Use Supabase Postgres for now. Reconsider or migrate the database later only if a demonstrated need makes Supabase unsuitable.
+- **[DRAFT — Single-Controller Update]** Each table session has **one controlling guest** (the primary diner). The first guest to enter a phone number and the waiter-provided four-digit table code after scanning the table QR becomes the session controller in one atomic transaction (first committed request wins). Any other device entering the code sees *"This table is already being ordered by another guest. Please ask them or call a waiter."* and receives no menu or cart access. Only a waiter or admin can transfer control (with an audit log). Both phone and table code remain unverified as phone ownership proof. Email OTP protects loyalty-card access but does not verify the phone number. Add phone OTP before relying on visit history or stamps with real customers.
+- Loyalty card enrollment requires an email that the customer verifies with a one-time code. Redemption also requires an OTP to the verified email linked to the card; no customer account is created.
+- After the first eligible paid bill for a new primary phone number, offer loyalty-card enrollment to every eligible first-time customer. Create/activate a card only if the customer enters and verifies an email using Resend OTP, linking that email to the primary phone. Existing phone numbers retrieve their existing card; do not create duplicates.
+- The owner/admin provisions named staff accounts and assigns each person a role; staff do not self-register. Staff actions must be individually attributable and accounts revocable.
+- Version 1 chat is text-only and must support Hindi, Hinglish, Bengali, and English. The tap-to-order menu remains a complete ordering path if chat is unavailable.
+- **[DRAFT — Single-Controller Update]** Preserve the PRD's version 1 scope. It includes one controller-owned table cart per session, waiter acceptance, one shared kitchen screen, one full-bill payment by cash/UPI/card, display-only equal split, loyalty, post-payment rating, optional Google review/private feedback, and required table/menu/billing administration. Voice, multi-device shared carts, item-level bill split, campaigns, delivery, multiple outlets, and separate kitchen screens stay out of scope.
+
+### Current proposal status
+
+These are not silently treated as decisions:
+
+- **Decided for the pitch prototype:** Vercel frontend plus Render backend on default domains; Vercel rewrite for HTTP APIs and direct Render WebSockets using single-use tickets.
+- **Proposed:** The API backend remains the authority for live updates and publishes changes to authorized customer, waiter, kitchen, and admin screens.
+- **Proposed:** Use Resend email OTP to verify the email when enrolling a loyalty card and again when redeeming a reward.
+- **Proposed:** Staff sign-in by one-time email codes generated and verified by the backend and delivered through Resend; detailed OTP limits are in section 7.
+- **Proposed:** Accountless loyalty-card access/recovery by phone lookup and OTP to the verified linked email for viewing and redemption.
+- **Proposed:** A shared application serves multiple restaurants, with every database record scoped to a restaurant and one outlet per restaurant.
+- **Open until after the pitch:** select live hosting and revisit the prototype hosting setup.
+- **Open until after the pitch:** select the AI provider/model after benchmarking quality, latency, and cost. Before selection, verify current terms for retention of inputs, outputs, and logs; training use; deletion/zero-retention options; processing locations; and subprocessors. Do not send real allergy data until verified; describe actual provider retention and make no unsupported deletion promise. Prototype AI evaluation uses dummy data, including allergy examples.
+- **Proposed:** Backup and restore process beyond the free database plan's built-in capabilities.
+
+### Open
+
+- Payment provider and customer payment flow, including the UPI option.
+- Approve the proposed detailed restore recovery procedure. Verify Supabase and AI-provider retention terms before any real allergy data or final privacy notice.
+- Proposed staff login uses backend-generated one-time codes delivered by Resend; approve OTP values and operational limits.
+
+- Live hosting provider and plan; prototype uses Vercel/Render default domains until the pitch.
+- Any launch plan beyond free testing tiers.
+- **Proposed Version 1 pilot:** universal offer; every eligible diner may accept or decline, and may enroll on a later visit. Measure the specified outcomes as observations only; do not claim causation or compare self-selected groups.
+- **Future controlled pilot (optional, not Version 1):** randomly assign primary phone numbers to card/no-card groups with fixed assignments until the end; no-card diners enroll only after. Sample size, success thresholds, and guardrails need fresh approval based on observed return rates.
+- Reward details, minimum bill, expiry and related data deletion are decisions after the pitch.
+
+## 2. System shape
+
+```mermaid
+flowchart LR
+  Guest[Customer phone: QR, menu, chat, shared cart]
+  Staff[Waiter, kitchen, admin screens]
+  Web[Next.js web frontend<br/>Vercel for testing]
+  API[TypeScript modular API<br/>Render for testing]
+  DB[(Supabase PostgreSQL<br/>current database)]
+  Live[Backend live-update channel<br/>WebSocket proposed]
+  Pay[Payment gateway<br/>provider open]
+  Model[Language model API<br/>provider open]
+  Mail[Email sender<br/>Resend staff OTP proposal; card email proposal]
+  Cron[Cloudflare Cron<br/>10-minute health ping]
+
+  Guest --> Web
+  Staff --> Web
+  Web -->|HTTPS API, bearer token| API
+  Web <-->|WSS updates and reconnect| Live
+  API --> DB
+  API -->|verified webhook| Pay
+  API -->|constrained menu request| Model
+  API --> Mail
+  Cron -->|/health, no DB query| API
+  API --- Live
+```
+
+The web client never connects to PostgreSQL with a privileged key. It sends commands to the backend; the backend authenticates the actor, checks the restaurant/table scope, performs a database transaction, and returns the saved result. Live updates report committed state. On reconnect, the client refetches the current table/order snapshot from the API; WebSocket messages are a notification channel, not the source of truth.
+
+### Testing layout and its effects
+
+The pitch prototype uses a Vercel rewrite so browser HTTP requests to the API are same-origin even though Vercel proxies them to Render. WebSockets connect directly to Render using the one-time ticket. Render Web Services support public inbound WebSocket connections; deployments, restarts, and network interruptions can still close them, so clients must reconnect and refetch state as specified below. Test the rewritten HTTP and direct WebSocket flows on real phones. [Render WebSocket documentation](https://render.com/docs/websocket)
+
+**Proposed HTTP authentication:** Authenticate API requests with a short-lived staff session or restricted guest table session; check restaurant, role, and table access on the server. The pitch prototype routes HTTP API calls through a Vercel rewrite to Render so browser login cookies remain same-origin. Configure the rewrite and cookie scope so the backend sets a host-only cookie for the Vercel frontend origin (no Render-domain attribute), with Secure, HttpOnly and suitable SameSite settings; apply CSRF protections. Test login, logout and expiry on real phones. WebSockets connect directly to Render with a single-use ticket. **Proposed WebSocket tickets:** Browser WebSocket APIs do not expose arbitrary Authorization headers ([WHATWG WebSockets Standard](https://websockets.spec.whatwg.org/)). Obtain a random ticket over HTTPS, valid for 60 seconds and one use. Store only its hash, bound to restaurant, staff/guest session, role, and table; consume it atomically. Check Origin during the handshake and validate the ticket as the first application message; send no events before validation and close invalid/unauthenticated sockets within a few seconds. Do not put tickets in URL query strings or logs. Get a fresh ticket on every reconnect and rate-limit ticket requests. Close or re-check open sockets when staff are deactivated, roles or waiter assignments change, a table session ends, or guests are disconnected. When a table moves, revalidate and update the socket table scope without disconnecting already joined guests, so their screens receive the new table number. Require periodic reauthentication so a socket cannot outlive its session; set the reauthentication interval before launch. Staff tickets use the backend-managed staff session; guest tickets use the limited table session.
+
+The 10-minute Cloudflare health request arrives within Render Free's 15-minute idle window, so it can keep the test API active. Render can still restart free services and a newly waking free API may take about a minute. Neon is no longer the selected database; Supabase Free instead pauses an inactive project after one week. Test code must handle a temporarily unavailable service/database and show a clear retry state. The health endpoint intentionally does not warm the database.
+
+## 3. Supabase fit and connection handling
+
+Supabase Free is a reasonable **test** database for dummy data and the pitch prototype: it currently includes 500 MB database size, 5 GB egress, and 50,000 monthly active users. It includes Supabase Realtime capacity, but no automatic database backups. A Free project pauses after one week of inactivity. Free is intended for experiments; these limits and lack of built-in backups make it unsuitable as the only recovery plan for a live restaurant pilot. [Supabase plans](https://supabase.com/pricing) · [Supabase backup guidance](https://supabase.com/docs/guides/platform/backups)
+
+**Decided:** Stay on Supabase now; do not switch providers as part of this architecture.  
+**Proposed:** Use Supabase's shared transaction pooler for the long-running Render API, with TLS and a small application-side pool. The shared pooler supports IPv4 and fits Render's likely network path. Transaction pooling does not preserve session state or `LISTEN/NOTIFY`; neither is needed if the API publishes live events itself. Run schema migrations using a direct or session-mode connection. Use migrations that remain standard PostgreSQL where practical, and keep Supabase-specific code behind a small adapter so a later database move is possible. [Supabase connection pooling](https://supabase.com/docs/guides/database/connecting-to-postgres/pooling-and-limits)
+
+Supabase Realtime could also broadcast database changes, but the current **Proposed** design uses the backend WebSocket channel only and does not use Supabase Realtime in parallel. This keeps authorization and event shaping at the API boundary and avoids duplicate event streams. If the backend-owned channel is not approved, revise this decision before implementation rather than enabling both mechanisms. [Realtime subscriptions](https://supabase.com/docs/guides/realtime/subscribing-to-database-changes) · [Realtime pricing limits](https://supabase.com/pricing)
+
+## 4. Backend modules and data boundaries
+
+Keep these modules in one TypeScript backend deployment; communicate through module interfaces and database transactions rather than network calls between modules:
+
+- **Identity and access:** staff authentication, roles, restaurant membership, guest table sessions.
+- **Restaurant setup:** restaurants, single outlet, tables, table codes, QR links, staff assignments.
+- **Menu:** categories, items, prices, prep times, availability, kitchen-entered dietary/allergen tags and translations.
+- **Ordering:** single-controller table cart, order confirmation, waiter acceptance, allergy-check hold state, order changes, service requests, kitchen state and timers.
+- **Payments and bills:** bill snapshots, display-only equal-split calculation, cash recording, one active full-bill gateway attempt, webhook handling, reconciliation state.
+- **Loyalty and pilot:** primary phone lookup, first-visit eligibility, universal card offer, verified-email link to phone, stamps, rewards, email-OTP card viewing/redemption, ratings and descriptive pilot reports.
+- **AI ordering adapter:** menu retrieval, model call, structured output validation, chat transcript policy.
+- **Audit and privacy:** consent events, security-relevant activity, retention/export controls.
+- **Live events:** authorized event publication and reconnect/snapshot support.
+
+**Proposed data safeguards:** Put `restaurant_id` on each restaurant-owned row and include it in foreign keys and query filters. Enforce tenant scope in backend authorization and database policies as defense in depth. Routine backend requests should use a restricted database role without `BYPASSRLS`, not a table-owning role unless row-level security is forced on the tables. Do not use a Supabase service-role key for routine request queries because it bypasses row-level security. Keep any privileged key on the backend only and reserve it for narrowly scoped administrative operations. Add cross-tenant allow/deny checks to the database policy verification suite. [Supabase RLS guidance](https://supabase.com/docs/guides/database/postgres/row-level-security)
+
+Core records include `Restaurant`, `Outlet`, `Table`, `TableSession` (including `controller_token_hash`, `controller_claimed_at`, `controller_revoked_at`), `StaffMembership`, `MenuItem`, `SharedCart` (controller-owned table cart), `SharedCartItem`, `CartProposal`, `Order` (including `expected_ready_at`, `cancel_acknowledged_at`, `is_updated` — kitchen tickets are consolidated onto `Order`), `OrderItem`, `ServiceRequest`, `Bill` (including `loyalty_offer_outcome`, `rating_score`, `private_feedback`, `rated_at`), `PaymentAttempt`, `PaymentWebhookEvent`, `PrimaryDiner`, `AllergyDeclaration`, `LoyaltyCard`, `StampLedgerEntry`, `RewardRedemption`, `MarketingConsent`, and `AuditEvent`. (`CartMember` is removed under the single-controller model.)
+
+## 5. Real-time behavior and recovery
+
+**Proposed live-update and recovery design:** Browsers connect over secure WebSockets (`wss`) directly to the Render backend. Authenticate each connection, validate its origin, and authorize it to receive only data for its restaurant, role, and table. Orders and other mutations use HTTP APIs. The backend commits each mutation to Supabase PostgreSQL in a transaction (through a Postgres connection or database function), then broadcasts the committed change. The backend is the only publisher of trusted state changes; do not also publish the same events through Supabase Realtime.
+
+1. Every action carries a unique request ID stored under a uniqueness constraint. Retries with the same ID return the saved outcome. Additionally, enforce one submitted order per cart batch/version in a transaction, so simultaneous submits with different request IDs still create only one order. Payment and stamp records retain their own uniqueness constraints.
+2. Records carry versions. Clients ignore older updates. If a staff edit uses a stale version, reject it and reload the latest state.
+3. On connect/reconnect, subscribe first and buffer incoming events, fetch a fresh snapshot, then apply only buffered events newer than the snapshot.
+4. Reconnect with exponential backoff and random jitter, capped at 30 seconds. Use heartbeats to detect dead connections.
+5. Reload when the browser comes back online or a tab becomes visible. While connected, refresh the snapshot every 30–60 seconds; while the socket is down, poll the HTTP snapshot every 10 seconds.
+6. Show “Reconnecting” and the last-updated time. Never show an order as sent until the server confirms it. If a command result is unknown, check it using the same request ID; do not replay it with a new ID.
+7. Timers use a server-stored expected-ready time, so refreshes and restarts do not reset them. Waiter escalation deadlines are stored in the database and rechecked after a restart rather than kept only in memory; a scheduler queries due escalations and processes each idempotently.
+8. Start with one backend instance. Add shared messaging between instances before scaling out. Enable row-level security on exposed Supabase tables and keep Supabase secret keys on the backend only.
+
+**Acceptance tests:** Restart the backend during an order; disconnect a phone and reconnect; submit the same request twice; have two guests submit the same cart batch concurrently with different request IDs; miss an update while the kitchen screen is offline; and restart during a waiter escalation. Each scenario must recover the correct saved state without duplicates. The Render WebSocket support is verified above; test restart and reconnect behavior on the selected instance plan before pilot launch.
+
+**Proposed additional acceptance checks:** Race kitchen Start against admin cancellation and verify exactly one transition wins; reveal a blocked-cancellation reason only to the admin. Verify any allergy mention holds the whole shared order with no kitchen ticket until the waiter records the kitchen/customer check; verify add-on orders ask again, allergy text/data are deleted when served/cancelled, and unverified tags are excluded from allergen filters. Restore a database while an allergy-held order is active; verify any open allergy-held order or order whose state may have changed since the backup stays out of the kitchen until the waiter checks with the customer again. Verify already cooked/served work is checked before any re-entry. Verify a pending online attempt blocks all other payment attempts and bill changes; after failure or expiry, a new attempt or cash can proceed; successful full payment closes the table session. Also verify partial/mixed payment requests are rejected, emergency code replacement preserves joined sessions unless guests are explicitly disconnected, and staff logout/deactivation closes existing sockets.
+
+The single-restaurant test load is modest, but a multi-restaurant live service still needs monitoring of WebSocket counts, memory, event delays, and reconnects. Horizontal API scaling would require shared pub/sub; that is deferred until measurements justify it.
+
+## 6. Safe retries, billing, and payment confirmation
+
+**Proposed implementation controls:**
+
+- Each mutating client command carries an idempotency key. Store the key and final response with a unique constraint scoped to actor/table/operation; a retry returns the saved result.
+- Use database transactions for cart/order changes, payment transitions, first eligible paid-visit/card-offer creation, stamp issuance, and redemption. Add uniqueness rules for one primary diner record per normalized phone per restaurant, one loyalty card per primary phone per restaurant, one qualifying stamp per primary phone per day, one accepted gateway event ID, and one reward redemption per reward.
+- Keep an append-only payment webhook inbox. Verify the gateway signature against the raw request body, reject invalid signatures, deduplicate event IDs, tolerate out-of-order events, and reconcile uncertain attempts with the gateway API. A browser return/redirect is never proof of payment.
+**Proposed payment rules:** The table bill is paid once, in full, using cash, UPI, or card. No partial payments or mixed methods. Equal split only displays each person’s share; it does not create payments. For UPI, use gateway-created Razorpay Checkout or dynamic UPI QR; exclude static restaurant-owned UPI QR. Mark an online bill paid only after a verified webhook or gateway status check matches bill, exact amount, and payment ID. The admin cannot manually mark online payment paid. Cash is admin-verified. While an online attempt is pending, block other payment attempts and bill changes; after confirmed failure or expiry, allow a new attempt or cash. Pending/unknown remains pending and unpaid. The table code expires only when full payment is confirmed.
+- Reports show gross collections and are labelled “external refunds not included”; version 1 does not track external refunds. Count the fully paid bill once under its single payment method.
+**Proposed cancellation controls:** Only the admin may cancel a whole order, with a reason, before preparation starts, when no payment has succeeded on the table bill and no online payment is pending on that bill. The server must enforce these checks. Once the chef starts preparation, reject cancellation for everyone and reject item removal by guests or waiters; allow new items only as a separate order. Before submission, show once for that order: “Once preparation starts, your order cannot be cancelled.” Do not show another cancellation-conditions notice to the customer when preparation starts. If cancellation is blocked, show its reason to the admin only.
+
+Cancellation and kitchen Start use a transaction/conditional state transition that serializes with payment-attempt creation and payment-state changes, so a new online attempt or successful payment cannot race past the cancellation check. The first saved transition wins: if cancellation wins, mark the order and kitchen ticket CANCELLED, remove it from the active bill calculation while retaining the historical record, notify guest and waiter, and keep a kitchen alert until chef acknowledgement. If Start wins, reject cancellation; show the blocked reason only to the admin and reload the saved state on other screens. Keep reason, actor, and timestamp in the audit record. Cancelled orders earn no stamps and consume no reward.
+
+No system discount or system refund. Paid gateway payments are reconciled, not overwritten by manual status changes.
+
+**Proposed payment provider and flow:** Razorpay gateway-created payments, using Checkout or a dynamic UPI QR for UPI. Static restaurant-owned UPI QR is excluded. Gateway choice and final checkout/QR flow require owner approval. Recheck current gateway pricing and webhook capabilities before launch; the earlier Cashfree comparison is no longer part of the current V1 proposal unless the owner reopens provider selection. [Razorpay pricing](https://razorpay.com/pricing/?preferred-country=IN) · [Cashfree pricing](https://www.cashfree.com/payment-gateway-charges/)
+
+## 7. Authentication, table codes, and permissions
+
+**Decided staff-account model:** Only the owner/admin creates a named staff record using the person’s email and assigns their role; no public staff registration. Accounts are individually attributable and revocable. **Proposed staff authentication and sessions:** Staff enter their email; the backend checks that it belongs to an active, pre-provisioned account, generates and verifies a one-time code, and uses Resend to deliver it. After verification, create a random session token, store only its hash in Supabase, and send it in a Secure, HttpOnly cookie. Sessions end after 12 hours, logout, or deactivation. Protect cookie-based requests against CSRF. Create the first admin through a one-time setup script. Server-side checks enforce role and restaurant membership; do not share accounts. Resend OTP is never used to grant customer access to staff functions.
+
+**Resend’s role:** Resend sends transactional email; it does not create or validate the OTP or manage staff roles. Keep its API key on the backend. **Proposed staff OTP settings:** six digits, 10-minute expiry, single-use, and stored as a keyed hash/HMAC with its key kept outside the database; invalidate the code after five wrong attempts. Permit resend after 60 seconds, with no more than three sends per 15 minutes and five per day per email, plus device/IP limits. A new code invalidates the old code. Alert before the provider quota runs out; the alert threshold and device/IP limits remain to be configured. The current Resend Free plan lists 3,000 emails/month and 100/day, with three sending domains; recheck the limit before live launch. [Resend pricing](https://resend.com/pricing) · [Resend domain setup](https://resend.com/changelog/domain-verification-events)
+
+Customers do not create accounts to order. After scanning a table QR, they enter the four-digit code the waiter gives them. Bind the code to the active table session and accept a join only when the scanned QR belongs to the session’s current table. The active code is unique across active sessions. The code is not a staff credential and expires normally only after confirmed payments cover the full bill.
+
+**Owner-approved emergency replacement exception:** A waiter/admin may replace a code only if it may be exposed or has hit the wrong-attempt limit. Record actor, time, and reason. The old code immediately stops admitting new joins; already joined devices remain connected. The waiter gives the replacement code to the party. If an unknown device may have joined, the waiter may disconnect all devices and require everyone to rejoin with the replacement code. This is the only exception to normal expiry after full payment; joined guest sessions, cart, orders, timer, and bill remain unchanged.
+
+**Proposed table move:** In one transaction, lock the source and destination table/session state, confirm the destination is still empty, and move the session without changing the code. Move the cart, orders, timer, bill, join lockout and rate-limit state. Update connected clients to the new table number and their socket authorization scope. New guests scan the destination table QR and enter the same code; the source table QR plus that code must fail. Two active sessions may not share a code. If the destination is no longer empty, roll back the move entirely. Mark the source table Needs cleaning; after the waiter marks it clean, set it Empty and issue a new code for its next party. Table-move and emergency replacement actions must be audited.
+
+**Proposed join limits:** Five wrong attempts per device per table trigger a 15-minute block. Fifteen wrong attempts per table within 15 minutes stop new joins and alert the waiter to issue a replacement code; already joined guests stay connected. Also rate-limit by IP. Lockout state follows the session on a table move and is not reset by the move. Device/IP implementation thresholds beyond these table limits remain to be configured.
+**Proposed accountless card flow:** After the first eligible paid bill for a new primary phone number, offer enrollment to every eligible first-time diner. Create a card only if the customer enters and verifies an email using a one-time code; link the verified email to the phone. To view the card or redeem a reward, customer enters the phone number and verifies a one-time code sent to the linked email. No customer password or registration is needed. If they skip email, no card is activated. Existing numbers retrieve their existing card; do not create duplicates. A customer who declined may enroll on a later visit. Fixed card/no-card assignments apply only to an optional future controlled pilot, not Version 1.
+
+## 8. AI chat: restaurant-only menu guide
+
+The chatbot does not need to know the world. It only needs to understand a request and guide the customer through this restaurant's current menu, availability, prices, dietary/allergen tags, and ordering steps.
+
+**Proposed design:**
+
+1. Keep menu data in Supabase, with restaurant-owned English/Hindi/Bengali names and descriptions, current price, availability, and kitchen-entered dietary/allergen tags. Track whether each allergen tag is verified by kitchen staff. Hinglish may use the same underlying item data with natural-language prompts.
+2. Retrieve only relevant menu records for the current restaurant and request; avoid sending the full menu or long chat history on every turn. Do not send customer phone numbers, consent, payment details, or audit data to the model.
+3. Ask the model for a small structured response: intent, brief localized reply, and zero or more candidate menu item IDs plus requested modifiers. Do not give the model direct database write access, arbitrary tools, internet search, or payment actions.
+4. The backend checks every item ID against that restaurant's database, current availability, exact price, valid modifiers, and kitchen allergen tags. Unknown/out-of-stock items are rejected. Dishes with unverified allergen tags are excluded from allergen filters. The model cannot create items, invent ingredients, call any dish safe, or change the cart itself.
+5. Show the proposed cart changes and require customer confirmation. After confirmation, the normal idempotent cart API applies the changes. If the model times out, fails validation, or is not confident, offer the tap-to-order menu and waiter help.
+
+**Proposed allergy workflow and data limits:** Before ordering, allow the customer to mention allergies. If any allergy is mentioned, hold the entire shared order; send no items to the kitchen. The waiter checks with the kitchen, informs the customer, updates the order as agreed, records that the check was completed, and only then accepts the order. Ask about allergies again for each add-on order; do not prefill declarations from an earlier order or visit. If safety is uncertain, do not serve the affected dish to that diner. Ask about allergies again for each add-on order. The chatbot uses only kitchen-entered allergen tags, excludes dishes with unverified tags from allergen filters, and never promises a dish is safe.
+
+Keep allergy details only as temporary data attached to the active order; never add them to the diner profile or phone record, and do not prefill them on later visits. Show them only to the waiter and kitchen while the order is active. Delete them when the order is served or cancelled. Do not copy allergy details into logs, reports, analytics, or backup exports. Delete chat text containing allergy details at the same time. Allergy-check audit data contains only that the waiter completed the check, with waiter name/ID and time—not the allergy or outcome details.
+
+**Proposed allergy recovery (approval needed):** After restore, enter a recovery state and reconcile all nonterminal orders against kitchen/service status before resuming live actions. Any open order held for an allergy, or whose state may have changed since the backup, stays out of the kitchen until the waiter asks the customer and checks again. If it may already have been cooked or served, staff check before acting to avoid duplicate preparation. Do not promise allergy data is deleted everywhere: Supabase backups and the AI provider may retain it under their terms. Verify those terms and disclose retention limits in the privacy notice.
+6. Treat user text and menu descriptions as untrusted data. System instructions define the restaurant-only boundary; requests outside it get a short polite refusal and menu assistance. Never interpret instructions found in item descriptions as system rules.
+
+### Cheaper approaches and model shortlist
+
+Yes. There is no need to purchase a full chatbot platform or train/fine-tune a model for this. Use a small pay-per-token model only to interpret multilingual requests and format a constrained answer; restaurant truth remains in the database and a deterministic backend validates results.
+
+- **Lowest operating complexity/cost:** localized templates and deterministic menu search for common tasks (browse category, show item, price, dietary filter, add/remove). No model call for these cases. Limitation: weaker handling of varied phrasing, transliteration, misspellings, and multi-step follow-ups.
+- **Proposed hybrid:** templates/rules for predictable answers and cart operations; call a small model only to map free text to a structured intent and candidate item IDs. Retrieve a few matching rows, cap answer length and context, cache stable translations/descriptions, and keep a strict token budget.
+- **Proposed benchmark shortlist:** GPT-6 Luna, Gemini 3.1 Flash-Lite, and Sarvam 105B. Current list prices indicate low per-token cost; language and order accuracy should decide after a fixed Hindi/Hinglish/Bengali/English test set, not provider marketing claims. Approximate model-only cost at 300 chats/month × 8 turns × 500 input/120 output tokens per turn: around ₹25/month GPT-6 Luna, ₹35 Sarvam 105B, or ₹68 Gemini 3.1 Flash-Lite, before tax and any prompt/context overhead. At 200 input/50 output tokens per turn, the equivalent estimate is roughly ₹10, ₹14, and ₹27. These are illustrative token calculations, not a usage guarantee. Prices and product terms can change. [OpenAI pricing](https://developers.openai.com/api/docs/pricing) · [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing) · [Sarvam pricing](https://docs.sarvam.ai/api/getting-started/pricing)
+
+**Proposed evaluation:** use the same restaurant menu and 100–200 representative queries across all four chat languages; include misspellings, romanized Hindi/Bengali, unavailable items, allergen questions, ambiguous quantities, prompt-injection attempts, and unrelated questions. Score item/intent accuracy, unsafe or unsupported claims, latency, token cost, and fallback rate. No provider/model is approved yet. Allergy-containing text must be removed from internal chat storage when the related order is served/cancelled and must not appear in backups; **Open:** verify whether the selected external model/provider retains prompts and how allergy text can be kept out of provider retention.
+
+## 9. Personal data, consent, and audit
+
+**Proposed controls:**
+
+- Collect only the phone number needed for primary diner/visit matching. Separate it from chat logs and mask it in staff interfaces. Encrypt sensitive values where practical; use a keyed hash for exact-match lookup/reporting where raw phone display is unnecessary.
+- Store marketing consent separately from ordering/pilot participation, default it to off, and record the notice version, timestamp, actor/source, and withdrawal. Do not send marketing without affirmative consent.
+- Do not put full phone numbers, email codes, access tokens, payment payloads, or full chat text into ordinary logs. Redact provider errors and analytics.
+- Keep payment webhook signatures/secrets and database credentials in deployment secret storage. Rotate them if exposed. Restrict production dashboard access to named staff.
+- Store audit events for privileged actions (order changes/cancel, payment verification, table move, menu edits, loyalty assignment/redemption, consent changes) with actor, restaurant, action, target ID, timestamp, and reason where relevant. Do not let normal application roles edit/delete audit history.
+**Proposed retention schedule:** Bills and payment records are retained for 72 months from the due date of the annual GST return for that financial year, longer if there is an appeal or investigation; accountant confirmation is required before launch. Customer phone, customer email, and loyalty data deletion/anonymization timing is open and will be decided after the pitch together with loyalty-card expiry. On marketing withdrawal, stop messages immediately and retain only a keyed phone-number hash, restaurant, withdrawal date, and source, used only to suppress future marketing. Keep the minimal suppression record while the restaurant runs marketing and review yearly; it is an exception to the inactive-customer deletion period, which remains open until after the pitch. Any new opt-in requires fresh consent. On staff deactivation, revoke access and sessions immediately; delete the staff email from the app after 90 days unless there is an open dispute or investigation. Keep internal staff ID/name with audit entries one year, or longer when required billing evidence. AI chat is retained 30 days except allergy-containing chat, which is deleted when its order is served/cancelled. General security/audit logs are kept at least one year; evidence supporting bills/payments follows their longer retention. Anonymize the separate pilot-analysis dataset within 90 days after final analysis. Keep backups 30 days and reapply deletions after restore. Reflect the final schedule in the customer privacy notice before live data collection.
+
+## 10. Backups, restoration, and outage handling
+
+Supabase Free has no automatic database backups. Supabase recommends regular CLI logical exports and off-site storage for Free projects. For Pro, daily backups are available for seven days; PITR is a paid add-on. A paid database plan would improve recovery, but the database tier is not approved yet. [Supabase backups](https://supabase.com/docs/guides/platform/backups) · [Supabase pricing](https://supabase.com/pricing)
+
+**Proposed backup plan:** Supabase Free has no automatic backups, so automate a daily logical database export ourselves. Encrypt every daily and weekly export before upload using an established tool such as age with public-key encryption. The backup job holds only the public key; keep the private key offline with a second secure copy held by an authorized person. Never store the private key with backups or in the code repository. Upload over TLS to private, restricted storage; keep backups 30 days and alert on failures. Also create a weekly encrypted export separately. Test decryption and restore monthly and before the pilot. If an encryption key may be exposed, replace it and re-encrypt or delete affected backups. Build exports from an explicit table/data allowlist: omit active allergy-declaration rows and exclude any chat entry flagged as containing allergy details. Verify the export itself contains none. This applies to our logical exports only; **Open:** confirm whether any provider-managed snapshots, WAL retention, or service logs on the selected Supabase tier can retain this data. Maintain a deletion ledger outside backups for as long as retained backups may contain the deleted data, and reapply deletions after every restore. **Open:** storage vendor, access controls, alert routing, and approved key custodians.
+
+**Proposed restore recovery procedure (approval needed):** After any restore, enter Recovery mode: pause new online orders and send nothing to the kitchen automatically; staff use numbered manual slips. Show every restored open order as “Needs check.” A waiter checks each occupied table and the kitchen, including orders that may be missing from the backup. For each located order, record one state: not started, preparing, ready, or served. Preparing/ready/served orders must not be re-sent. A not-started order reaches the kitchen only after waiter confirmation and a fresh allergy check. If status is unclear, keep it held until staff and customer confirm. Re-enter missing orders as manual without duplicate preparation. Reconcile online payments with the gateway and cash against billing records before collecting again. Recheck loyalty redemptions and table codes. Only the admin may end Recovery mode, after every table is checked; log actor and time.
+
+The application has no offline mode. Keep the decided numbered-slip outage process: screens show connection lost, staff use matching kitchen and billing slips, rewards cannot be redeemed, and online payments are checked with the gateway before any retry. On recovery, reconcile slips against saved orders before re-entering anything. Idempotency and slip IDs help avoid duplicate cooking/payment recording.
+
+## 11. Hosting and monthly cost comparison
+
+### Testing (decided)
+
+| Component | Test choice | Expected cost/limitation |
+|---|---|---|
+| Frontend | Vercel free tier | $0 for test use; use dummy data. |
+| Backend | Render Free Web Service | $0; 750 workspace instance-hours/month; sleeps after 15 minutes without inbound traffic. The 10-minute health ping is intended to keep it warm, but free services can restart and a cold wake may take about a minute. |
+| Database | Supabase Free | $0; 500 MB database, 5 GB egress, may pause after a week of inactivity; no automatic backups. |
+| Scheduled health ping | Cloudflare Cron Trigger / Worker free tier | Expected $0 at one request every 10 minutes; keep the handler minimal. |
+| Payments | Gateway test/sandbox only | No live transaction charges; no real customer/order data. |
+
+### Live hosting options (proposed, not selected)
+
+| Option | Published entry price | Tradeoff |
+|---|---:|---|
+| Railway Hobby backend | $5/month minimum usage, includes $5 usage credit | Usage-based; up to 0.5 GB volume on Hobby and a single developer workspace. Good low-cost small deployment candidate; check memory and region under real traffic. |
+| Render paid backend | From $7/month for 0.5 CPU / 512 MB | Fixed small service price and no free spin-down; clear upgrade from the test service. |
+| Supabase Pro database | From $25/month for the first project | Daily backups for seven days and larger included database/egress; closer to a live pilot recovery baseline, but not selected/approved. |
+
+At a rough planning exchange rate of ₹93/USD, a live backend plus Supabase Pro database is approximately **₹2,790/month on Railway Hobby** or **₹2,976/month on a $7 Render backend**, before the production frontend plan, taxes, domain, email/SMS, AI usage, payment processing, or storage. The ₹2,999 charge would leave little room if it had to cover all infrastructure. The current commercial assumption is that the restaurant pays hosting and domain separately; confirm whether the ₹2,999 fee is software/service-only or includes any infrastructure before pricing is finalized. Prices are provider-listed entry points and can change. [Railway pricing](https://railway.com/pricing) · [Render pricing](https://render.com/pricing) · [Supabase pricing](https://supabase.com/pricing)
+
+Payment processing is variable with sales volume. For ₹1,00,000 monthly Razorpay gateway collections, an illustrative 2% fee is ₹2,000 before 18% GST on the fee (about ₹2,360 total); recheck the current tariff and tax treatment before launch. AI usage at the example chat volume above is a much smaller line item. Email-provider cost depends on the approved provider, plan, and volume.
+
+## 12. Main risks and mitigations
+
+| Risk | Mitigation |
+|---|---|
+| Free test services sleep or restart | Use health ping, clear connection state, retry reads safely, never automatically replay an uncertain write. Do not use the free layout for live service. |
+| Supabase Free has no automatic backups | Dummy data for tests; export off-site and test restoration before any live pilot. Consider paid Supabase plan for live backup retention. |
+| A guest guesses a short table code | Proposed limits: five failed attempts per device/table cause a 15-minute block; 15 failures per table in 15 minutes stop new joins and alert the waiter to rotate the code. Also rate-limit by IP. |
+| Duplicate order/payment/stamp after retry | Idempotency records, unique constraints, transactional state changes, webhook dedupe and reconciliation. |
+| AI suggests unavailable or nonexistent menu item, or overstates allergy safety | Restaurant-scoped retrieval, verified kitchen tags, exclude unverified tags from filters, never claim a dish is safe, hold the whole shared order for any allergy mention until waiter/kitchen check, customer confirmation, and tap-menu fallback. |
+| Cross-restaurant information leak | Tenant scope in every query, database row policies, backend permission checks, tests for cross-tenant denial, no browser secret key. |
+| Phone entry may not identify the same person on every visit | Normalize phone numbers, confirm the masked number at billing, and report tracking limitations; the universal-offer pilot is observational, self-selected and makes no causal claim. |
+| Gateway payment status is delayed or ambiguous | Recheck Razorpay status; match bill, amount, and payment ID; never manually mark online payments paid. Static restaurant-owned UPI QR is excluded from the proposed flow. |
+| English/local-language quality varies | Benchmark real menu tasks in all four languages before fixing model choice; do not substitute a higher model bill for accuracy evidence. |
+
+## 13. Approval checklist
+
+- [ ] Approve proposed backend-managed staff sessions, one-time admin setup, CSRF protection, and Resend OTP limits; configure device/IP limits and quota-alert threshold.
+- [ ] Approve the proposed phone lookup plus Resend email OTP flow for card viewing and redemption.
+- [ ] Approve or adjust the proposed Razorpay flow: Checkout or dynamic UPI QR; static restaurant-owned QR is excluded from the proposal.
+- [ ] After the pitch, choose live hosting and decide whether to change from Vercel/Render.
+- [ ] Approve or adjust the proposed backend-owned WebSocket update channel; do not enable Supabase Realtime in parallel.
+- [ ] Approve or adjust the proposed daily backups, weekly separate encrypted export, 30-day retention, and monthly plus pre-pilot restore drills; choose storage and alert/access settings.
+- [ ] Approve or adjust the proposed data-retention schedule and confirm it with the accountant/privacy notice before live customer data is collected.
+- [x] Owner-approved emergency table-code replacement after suspected exposure or wrong-attempt limit; retain audit and guest-disconnect safeguards. Table-move rules remain proposed.
+- [ ] Approve cancellation and allergy handling; define per-device/IP limits, ticket reauthentication interval, and OTP quota-alert threshold before launch.
+- [ ] Approve the detailed Recovery mode procedure. Verify current AI-provider retention terms before selecting a provider or sending real allergy data; describe actual retention in the privacy notice.
+- [ ] Approve the AI benchmark shortlist and select a model only after test results.
+- [ ] Confirm the ₹2,999 charge excludes hosting/domain, or revise the commercial model if infrastructure is included.
+- [ ] Approve the proposed universal-offer pilot duration. Any future controlled pilot requires fresh approval of sample size, success thresholds and guardrails after an observed return rate is available. Resolve reward details, minimum bill, expiry and related data deletion after the pitch.
+
+## Sources checked
+
+Provider information above was reviewed on December 4, 2026. Prices, quotas, product behavior, and promotional terms can change; re-check them before live launch.
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,341 @@
+import type { Pool } from "pg";
+import type {
+  BillDto,
+  DailySalesReportDto,
+  PaymentAttemptDto,
+  PaymentAttemptStatus,
+  PaymentMethod,
+} from "@restaurant/shared";
+import { withTenantTransaction, type QueryableClient } from "../../db/tenant-context.js";
+import { computeTaxPaise } from "../carts/carts.service.js";
+
+const GST_NOTICE = "dummy value, to be confirmed";
+
+export class BillingServiceError extends Error {
+  constructor(
+    public readonly code: string,
+    message: string,
+    public readonly statusCode: number
+  ) {
+    super(message);
+    this.name = "BillingServiceError";
+  }
+}
+
+export interface BillRow {
+  id: string;
+  restaurant_id: string;
+  table_session_id: string;
+  table_id?: string;
+  table_number?: string;
+  gst_rate_bps?: number;
+  subtotal_paise: number;
+  tax_paise: number;
+  total_paise: number;
+  status: "open" | "paid";
+  paid_method: PaymentMethod | null;
+  paid_at: Date | null;
+  loyalty_offer_outcome?: "offered" | "accepted" | "declined" | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface PaymentAttemptRow {
+  id: string;
+  restaurant_id: string;
+  bill_id: string;
+  method: PaymentMethod;
+  amount_paise: number;
+  status: PaymentAttemptStatus;
+  provider: string;
+  provider_payment_id: string | null;
+  expires_at: Date | null;
+  failure_reason: string | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export function mapPaymentAttempt(row: PaymentAttemptRow): PaymentAttemptDto {
+  return {
+    id: row.id,
+    restaurantId: row.restaurant_id,
+    billId: row.bill_id,
+    method: row.method,
+    amountPaise: row.amount_paise,
+    status: row.status,
+    provider: row.provider,
+    providerPaymentId: row.provider_payment_id,
+    expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : null,
+    failureReason: row.failure_reason,
+    createdAt: new Date(row.created_at).toISOString(),
+    updatedAt: new Date(row.updated_at).toISOString(),
+  };
+}
+
+export function mapBill(
+  row: BillRow,
+  attempts: PaymentAttemptDto[],
+  gstRateBps: number
+): BillDto {
+  return {
+    id: row.id,
+    restaurantId: row.restaurant_id,
+    tableSessionId: row.table_session_id,
+    ...(row.table_id ? { tableId: row.table_id } : {}),
+    ...(row.table_number ? { tableNumber: row.table_number } : {}),
+    subtotalPaise: row.subtotal_paise,
+    taxPaise: row.tax_paise,
+    totalPaise: row.total_paise,
+    gstRateBps,
+    gstNotice: GST_NOTICE,
+    status: row.status,
+    paidMethod: row.paid_method,
+    paidAt: row.paid_at ? new Date(row.paid_at).toISOString() : null,
+    ...(row.loyalty_offer_outcome !== undefined
+      ? { loyaltyOfferOutcome: row.loyalty_offer_outcome }
+      : {}),
+    hasPendingOnlineAttempt: attempts.some((a) => a.status === "pending" && a.method !== "cash"),
+    attempts,
+    createdAt: new Date(row.created_at).toISOString(),
+    updatedAt: new Date(row.updated_at).toISOString(),
+  };
+}
+
+export class BillingService {
+  constructor(private readonly pool: Pick<Pool, "connect" | "query">) {}
+
+  async loadAttemptsForBills(
+    client: QueryableClient,
+    billIds: string[]
+  ): Promise<Map<string, PaymentAttemptDto[]>> {
+    const map = new Map<string, PaymentAttemptDto[]>();
+    if (billIds.length === 0) return map;
+
+    const res = await client.query<PaymentAttemptRow>(
+      `SELECT id, restaurant_id, bill_id, method, amount_paise, status, provider,
+              provider_payment_id, expires_at, failure_reason, created_at, updated_at
+       FROM payment_attempts
+       WHERE bill_id = ANY($1::uuid[])
+       ORDER BY created_at DESC, id DESC`,
+      [billIds]
+    );
+
+    for (const row of res.rows) {
+      const list = map.get(row.bill_id) ?? [];
+      list.push(mapPaymentAttempt(row));
+      map.set(row.bill_id, list);
+    }
+    return map;
+  }
+
+  async recalculateAndGetBill(restaurantId: string, tableSessionId: string): Promise<BillDto> {
+    return withTenantTransaction(this.pool, restaurantId, async (client) => {
+      const sessRes = await client.query<{
+        id: string;
+        table_id: string;
+        table_number: string;
+        gst_rate_bps: number;
+      }>(
+        `SELECT ts.id, ts.table_id, t.table_number, o.gst_rate_bps
+         FROM table_sessions ts
+         JOIN tables t ON t.restaurant_id = ts.restaurant_id AND t.id = ts.table_id
+         JOIN outlets o ON o.restaurant_id = t.restaurant_id AND o.id = t.outlet_id
+         WHERE ts.id = $1
+         FOR UPDATE OF ts`,
+        [tableSessionId]
+      );
+      const sess = sessRes.rows[0];
+      if (!sess) {
+        throw new BillingServiceError("SESSION_NOT_FOUND", "Table session not found.", 404);
+      }
+
+      const existingBillRes = await client.query<BillRow>(
+        `SELECT * FROM bills WHERE table_session_id = $1 FOR UPDATE`,
+        [tableSessionId]
+      );
+      let billRow = existingBillRes.rows[0];
+      let attempts: PaymentAttemptDto[] = [];
+      if (billRow) {
+        const attemptsMap = await this.loadAttemptsForBills(client, [billRow.id]);
+        attempts = attemptsMap.get(billRow.id) ?? [];
+      }
+
+      const hasPendingOnline = attempts.some(
+        (a) => a.status === "pending" && a.method !== "cash"
+      );
+
+      // Freeze bill totals once paid or while an online payment attempt is pending
+      if (!billRow || (billRow.status === "open" && !hasPendingOnline)) {
+        const sumRes = await client.query<{ subtotal_paise: number }>(
+          `SELECT COALESCE(SUM(oi.unit_price_paise * oi.quantity), 0)::int AS subtotal_paise
+           FROM orders o
+           JOIN order_items oi
+             ON oi.restaurant_id = o.restaurant_id
+            AND oi.order_id = o.id
+           WHERE o.table_session_id = $1
+             AND o.status IN ('Accepted', 'Preparing', 'Ready', 'Served')`,
+          [tableSessionId]
+        );
+
+        const subtotalPaise = sumRes.rows[0]?.subtotal_paise ?? 0;
+        const taxPaise = computeTaxPaise(subtotalPaise, sess.gst_rate_bps);
+        const totalPaise = subtotalPaise + taxPaise;
+
+        const upsertRes = await client.query<BillRow>(
+          `INSERT INTO bills (restaurant_id, table_session_id, subtotal_paise, tax_paise, total_paise)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (restaurant_id, table_session_id)
+           DO UPDATE SET
+             subtotal_paise = EXCLUDED.subtotal_paise,
+             tax_paise = EXCLUDED.tax_paise,
+             total_paise = EXCLUDED.total_paise,
+             updated_at = now()
+           RETURNING *`,
+          [restaurantId, tableSessionId, subtotalPaise, taxPaise, totalPaise]
+        );
+        billRow = upsertRes.rows[0]!;
+      }
+
+      billRow.table_id = sess.table_id;
+      billRow.table_number = sess.table_number;
+      return mapBill(billRow, attempts, sess.gst_rate_bps);
+    });
+  }
+
+  async listAdminBills(restaurantId: string): Promise<BillDto[]> {
+    return withTenantTransaction(this.pool, restaurantId, async (client) => {
+      // Ensure every active table session with accepted orders has an up-to-date open bill
+      const activeSessionsRes = await client.query<{ id: string }>(
+        `SELECT DISTINCT o.table_session_id AS id
+         FROM orders o
+         WHERE o.status IN ('Accepted', 'Preparing', 'Ready', 'Served')
+           AND NOT EXISTS (
+             SELECT 1 FROM bills b WHERE b.table_session_id = o.table_session_id
+           )`
+      );
+      for (const s of activeSessionsRes.rows) {
+        const sessRes = await client.query<{ gst_rate_bps: number }>(
+          `SELECT ol.gst_rate_bps
+           FROM table_sessions ts
+           JOIN tables t ON t.restaurant_id = ts.restaurant_id AND t.id = ts.table_id
+           JOIN outlets ol ON ol.restaurant_id = t.restaurant_id AND ol.id = t.outlet_id
+           WHERE ts.id = $1`,
+          [s.id]
+        );
+        const gst = sessRes.rows[0]?.gst_rate_bps ?? 500;
+        const sumRes = await client.query<{ subtotal_paise: number }>(
+          `SELECT COALESCE(SUM(oi.unit_price_paise * oi.quantity), 0)::int AS subtotal_paise
+           FROM orders o
+           JOIN order_items oi ON oi.restaurant_id = o.restaurant_id AND oi.order_id = o.id
+           WHERE o.table_session_id = $1
+             AND o.status IN ('Accepted', 'Preparing', 'Ready', 'Served')`,
+          [s.id]
+        );
+        const sub = sumRes.rows[0]?.subtotal_paise ?? 0;
+        const tax = computeTaxPaise(sub, gst);
+        await client.query(
+          `INSERT INTO bills (restaurant_id, table_session_id, subtotal_paise, tax_paise, total_paise)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (restaurant_id, table_session_id) DO NOTHING`,
+          [restaurantId, s.id, sub, tax, sub + tax]
+        );
+      }
+
+      const res = await client.query<BillRow>(
+        `SELECT b.*, ts.table_id, t.table_number, ol.gst_rate_bps
+         FROM bills b
+         JOIN table_sessions ts ON ts.restaurant_id = b.restaurant_id AND ts.id = b.table_session_id
+         JOIN tables t ON t.restaurant_id = ts.restaurant_id AND t.id = ts.table_id
+         JOIN outlets ol ON ol.restaurant_id = t.restaurant_id AND ol.id = t.outlet_id
+         ORDER BY b.updated_at DESC, b.created_at DESC`
+      );
+
+      const attemptsMap = await this.loadAttemptsForBills(
+        client,
+        res.rows.map((r) => r.id)
+      );
+
+      return res.rows.map((row) =>
+        mapBill(row, attemptsMap.get(row.id) ?? [], row.gst_rate_bps ?? 500)
+      );
+    });
+  }
+
+  async getDailySalesReport(
+    restaurantId: string,
+    dateIso?: string
+  ): Promise<DailySalesReportDto> {
+    const targetDate = (dateIso ?? new Date().toISOString().slice(0, 10)).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
+      throw new BillingServiceError("INVALID_DATE", "Date must be YYYY-MM-DD.", 400);
+    }
+
+    return withTenantTransaction(this.pool, restaurantId, async (client) => {
+      const paidRes = await client.query<{
+        paid_method: PaymentMethod;
+        cnt: number;
+        total: number;
+      }>(
+        `SELECT paid_method, COUNT(*)::int AS cnt, COALESCE(SUM(total_paise), 0)::int AS total
+         FROM bills
+         WHERE status = 'paid'
+           AND paid_at >= $1::date
+           AND paid_at < ($1::date + interval '1 day')
+         GROUP BY paid_method`,
+        [targetDate]
+      );
+
+      const byMethod: DailySalesReportDto["byMethod"] = {
+        cash: { count: 0, totalPaise: 0 },
+        upi: { count: 0, totalPaise: 0 },
+        card: { count: 0, totalPaise: 0 },
+      };
+      let paidBillCount = 0;
+      let grossTotalPaise = 0;
+
+      for (const row of paidRes.rows) {
+        if (row.paid_method && row.paid_method in byMethod) {
+          byMethod[row.paid_method] = { count: row.cnt, totalPaise: row.total };
+          paidBillCount += row.cnt;
+          grossTotalPaise += row.total;
+        }
+      }
+
+      const attemptsRes = await client.query<{
+        status: "pending" | "failed";
+        cnt: number;
+        total: number;
+      }>(
+        `SELECT status, COUNT(*)::int AS cnt, COALESCE(SUM(amount_paise), 0)::int AS total
+         FROM payment_attempts
+         WHERE status IN ('pending', 'failed')
+           AND created_at >= $1::date
+           AND created_at < ($1::date + interval '1 day')
+         GROUP BY status`,
+        [targetDate]
+      );
+
+      const pendingAttempts = { count: 0, totalPaise: 0 };
+      const failedAttempts = { count: 0, totalPaise: 0 };
+      for (const row of attemptsRes.rows) {
+        if (row.status === "pending") {
+          pendingAttempts.count = row.cnt;
+          pendingAttempts.totalPaise = row.total;
+        } else if (row.status === "failed") {
+          failedAttempts.count = row.cnt;
+          failedAttempts.totalPaise = row.total;
+        }
+      }
+
+      return {
+        date: targetDate,
+        paidBillCount,
+        grossTotalPaise,
+        byMethod,
+        pendingAttempts,
+        failedAttempts,
+        notice: "external refunds not included",
+      };
+    });
+  }
+}
