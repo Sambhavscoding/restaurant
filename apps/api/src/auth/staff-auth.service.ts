@@ -13,19 +13,11 @@ import {
   hashIdentifier,
   hashToken,
   hmacOtp,
+  OTP_POLICY,
   verifyOtpHmac,
 } from "./otp-crypto.js";
 
-export const OTP_POLICY = {
-  EXPIRY_MINUTES: 10,
-  MAX_WRONG_ATTEMPTS: 5,
-  RESEND_COOLDOWN_SECONDS: 60,
-  MAX_SENDS_15M: 3,
-  MAX_SENDS_24H: 5,
-  MAX_SENDS_IP_15M: 20,
-  MAX_SENDS_DEVICE_15M: 10,
-  SESSION_EXPIRY_HOURS: 12,
-} as const;
+export { OTP_POLICY };
 
 export class AuthServiceError extends Error {
   constructor(
@@ -111,8 +103,9 @@ export class StaffAuthService {
            COUNT(*) FILTER (WHERE ip_hash = $2 AND created_at > now() - interval '15 minutes') AS ip_15m,
            COUNT(*) FILTER (WHERE device_hash = $3 AND created_at > now() - interval '15 minutes') AS device_15m,
            EXTRACT(EPOCH FROM (now() - MAX(created_at) FILTER (WHERE staff_id = $1))) AS seconds_since_last
-         FROM staff_otp_challenges
-         WHERE created_at > now() - interval '24 hours'`,
+         FROM otp_challenges
+         WHERE purpose = 'staff_login'
+           AND created_at > now() - interval '24 hours'`,
         [staff.staff_id, ipHash, deviceHash]
       );
 
@@ -135,16 +128,19 @@ export class StaffAuthService {
 
       // New OTP invalidates any previous active challenges
       await client.query(
-        `UPDATE staff_otp_challenges
+        `UPDATE otp_challenges
          SET invalidated_at = now()
-         WHERE staff_id = $1 AND consumed_at IS NULL AND invalidated_at IS NULL`,
+         WHERE purpose = 'staff_login'
+           AND staff_id = $1
+           AND consumed_at IS NULL
+           AND invalidated_at IS NULL`,
         [staff.staff_id]
       );
 
       await client.query(
-        `INSERT INTO staff_otp_challenges
-           (restaurant_id, staff_id, email_normalized, code_hmac, expires_at, ip_hash, device_hash)
-         VALUES ($1, $2, $3, $4, now() + ($5 || ' minutes')::interval, $6, $7)`,
+        `INSERT INTO otp_challenges
+           (restaurant_id, purpose, staff_id, email_normalized, code_hmac, expires_at, ip_hash, device_hash)
+         VALUES ($1, 'staff_login', $2, $3, $4, now() + ($5 || ' minutes')::interval, $6, $7)`,
         [
           staff.restaurant_id,
           staff.staff_id,
@@ -194,7 +190,9 @@ export class StaffAuthService {
     const sessionToken = generateSessionToken();
     const tokenHash = hashToken(sessionToken);
 
-    const expiresAt = await withTenantTransaction(
+    const outcome = await withTenantTransaction<
+      { expiresAt: string } | { error: AuthServiceError }
+    >(
       this.pool,
       staff.restaurant_id,
       async (client) => {
@@ -205,8 +203,9 @@ export class StaffAuthService {
           expired: boolean;
         }>(
           `SELECT id, code_hmac, wrong_attempts, (expires_at <= now()) AS expired
-           FROM staff_otp_challenges
-           WHERE staff_id = $1
+           FROM otp_challenges
+           WHERE purpose = 'staff_login'
+             AND staff_id = $1
              AND consumed_at IS NULL
              AND invalidated_at IS NULL
            ORDER BY created_at DESC
@@ -231,17 +230,19 @@ export class StaffAuthService {
           const nextAttempts = challenge.wrong_attempts + 1;
           const invalidate = nextAttempts >= OTP_POLICY.MAX_WRONG_ATTEMPTS;
           await client.query(
-            `UPDATE staff_otp_challenges
+            `UPDATE otp_challenges
              SET wrong_attempts = $2,
                  invalidated_at = CASE WHEN $3 THEN now() ELSE invalidated_at END
-             WHERE id = $1`,
+             WHERE id = $1 AND purpose = 'staff_login'`,
             [challenge.id, nextAttempts, invalidate]
           );
-          throw new AuthServiceError(401, "INVALID_CREDENTIALS", "Invalid or expired code.");
+          return {
+            error: new AuthServiceError(401, "INVALID_CREDENTIALS", "Invalid or expired code."),
+          };
         }
 
         await client.query(
-          "UPDATE staff_otp_challenges SET consumed_at = now() WHERE id = $1",
+          "UPDATE otp_challenges SET consumed_at = now() WHERE id = $1 AND purpose = 'staff_login'",
           [challenge.id]
         );
 
@@ -252,9 +253,15 @@ export class StaffAuthService {
           [staff.restaurant_id, staff.staff_id, tokenHash, String(OTP_POLICY.SESSION_EXPIRY_HOURS)]
         );
 
-        return sessRes.rows[0].expires_at.toISOString();
+        return { expiresAt: sessRes.rows[0].expires_at.toISOString() };
       }
     );
+
+    if ("error" in outcome) {
+      throw outcome.error;
+    }
+
+    const expiresAt = outcome.expiresAt;
 
     return {
       sessionToken,

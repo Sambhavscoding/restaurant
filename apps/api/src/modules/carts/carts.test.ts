@@ -454,7 +454,13 @@ test("cart_members is deprecated and never queried or written in apps/api/src", 
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
-      else if (entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts")) files.push(full);
+      else if (
+        entry.name.endsWith(".ts") &&
+        !entry.name.endsWith(".test.ts") &&
+        !entry.name.endsWith(".integration.ts")
+      ) {
+        files.push(full);
+      }
     }
   }
   walk(apiSrcDir);

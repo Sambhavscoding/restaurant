@@ -72,7 +72,7 @@ test("StaffAuthService enforces active account, 5 wrong attempts, and deactivati
           if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK" || sql.includes("set_config")) {
             return { rows: [], rowCount: 0 };
           }
-          if (sql.includes("FROM staff_otp_challenges") && sql.includes("COUNT(*)")) {
+          if (sql.includes("FROM otp_challenges") && sql.includes("COUNT(*)")) {
             return {
               rows: [
                 {
@@ -85,13 +85,13 @@ test("StaffAuthService enforces active account, 5 wrong attempts, and deactivati
               ],
             };
           }
-          if (sql.includes("UPDATE staff_otp_challenges") && sql.includes("SET invalidated_at = now()")) {
+          if (sql.includes("UPDATE otp_challenges") && sql.includes("SET invalidated_at = now()")) {
             for (const c of challenges) {
               if (!c.consumed_at && !c.invalidated_at) c.invalidated_at = new Date();
             }
             return { rows: [], rowCount: 0 };
           }
-          if (sql.includes("INSERT INTO staff_otp_challenges")) {
+          if (sql.includes("INSERT INTO otp_challenges")) {
             challenges.push({
               id: `ch-${challenges.length + 1}`,
               staff_id: String(params?.[1]),
@@ -109,7 +109,7 @@ test("StaffAuthService enforces active account, 5 wrong attempts, and deactivati
               .map((c) => ({ ...c, expired: false }));
             return { rows: active };
           }
-          if (sql.includes("UPDATE staff_otp_challenges") && sql.includes("SET wrong_attempts")) {
+          if (sql.includes("UPDATE otp_challenges") && sql.includes("SET wrong_attempts")) {
             const target = challenges.find((c) => c.id === params?.[0]);
             if (target) {
               target.wrong_attempts = Number(params?.[1]);
@@ -117,7 +117,7 @@ test("StaffAuthService enforces active account, 5 wrong attempts, and deactivati
             }
             return { rows: [], rowCount: 1 };
           }
-          if (sql.includes("UPDATE staff_otp_challenges SET consumed_at")) {
+          if (sql.includes("UPDATE otp_challenges SET consumed_at")) {
             const target = challenges.find((c) => c.id === params?.[0]);
             if (target) target.consumed_at = new Date();
             return { rows: [], rowCount: 1 };
