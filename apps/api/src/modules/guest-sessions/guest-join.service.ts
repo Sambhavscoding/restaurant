@@ -227,11 +227,13 @@ export class GuestJoinService {
           [restaurantId, session.id]
         );
         lockedAlertTriggered = true;
-        throw new GuestJoinError(
-          "TABLE_JOIN_LOCKED",
-          "New joins to this table are locked due to too many wrong attempts. Ask your waiter for help.",
-          423
-        );
+        return {
+          error: new GuestJoinError(
+            "TABLE_JOIN_LOCKED",
+            "New joins to this table are locked due to too many wrong attempts. Ask your waiter for help.",
+            423
+          ),
+        };
       }
 
       if (deviceCount >= DEVICE_MAX_WRONG_ATTEMPTS) {
@@ -266,7 +268,9 @@ export class GuestJoinService {
           );
           lockedAlertTriggered = true;
         }
-        throw new GuestJoinError("WRONG_JOIN_CODE", "Incorrect 4-digit table code.", 401);
+        return {
+          error: new GuestJoinError("WRONG_JOIN_CODE", "Incorrect 4-digit table code.", 401),
+        };
       }
 
       // Correct code: clear this device's wrong attempts for the session
@@ -356,17 +360,21 @@ export class GuestJoinService {
       );
 
       return {
-        guestToken,
-        primaryDinerChanged,
-        guestSession: {
-          restaurantId,
-          tableSessionId: session.id,
-          tableId: qrRow.table_id,
-          tableNumber: qrRow.table_number,
-          primaryDinerId: claimedDinerId,
-        } satisfies GuestSessionDto,
+        result: {
+          guestToken,
+          primaryDinerChanged,
+          guestSession: {
+            restaurantId,
+            tableSessionId: session.id,
+            tableId: qrRow.table_id,
+            tableNumber: qrRow.table_number,
+            primaryDinerId: claimedDinerId,
+          } satisfies GuestSessionDto,
+        },
       };
-    }).catch(async (err) => {
+    });
+
+    if ("error" in outcome) {
       if (lockedAlertTriggered && this.events.onTableJoinLocked) {
         await this.events.onTableJoinLocked({
           restaurantId,
@@ -375,9 +383,9 @@ export class GuestJoinService {
           tableSessionId: sessionId,
         });
       }
-      throw err;
-    });
+      throw outcome.error;
+    }
 
-    return outcome;
+    return outcome.result;
   }
 }

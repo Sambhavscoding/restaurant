@@ -116,17 +116,17 @@ async function seedTenantData(
     [sessionId, tenantId, tableId, dinerId]
   );
   await admin.query(
-    `INSERT INTO table_join_attempts (restaurant_id, table_id, table_session_id, device_hash, ip_hash, succeeded)
-     VALUES ($1, $2, $3, $4, $5, true)`,
-    [tenantId, tableId, sessionId, `dev-${suffix}`, `ip-${suffix}`]
+    `INSERT INTO table_join_attempts (restaurant_id, table_session_id, device_hash, ip_hash)
+     VALUES ($1, $2, $3, $4)`,
+    [tenantId, sessionId, `dev-${suffix}`, `ip-${suffix}`]
   );
   await admin.query(
-    `INSERT INTO menu_categories (id, restaurant_id, outlet_id, name)
-     VALUES ($1, $2, $3, 'Mains')`,
-    [catId, tenantId, outletId]
+    `INSERT INTO menu_categories (id, restaurant_id, name_en)
+     VALUES ($1, $2, 'Mains')`,
+    [catId, tenantId]
   );
   await admin.query(
-    `INSERT INTO menu_items (id, restaurant_id, category_id, name, price_paise)
+    `INSERT INTO menu_items (id, restaurant_id, category_id, name_en, price_paise)
      VALUES ($1, $2, $3, 'Paneer', 25000)`,
     [itemId, tenantId, catId]
   );
@@ -136,22 +136,21 @@ async function seedTenantData(
     [cartId, tenantId, sessionId]
   );
   await admin.query(
-    `INSERT INTO shared_cart_items (restaurant_id, cart_id, menu_item_id, quantity, created_by_device_hash)
-     VALUES ($1, $2, $3, 1, $4)`,
-    [tenantId, cartId, itemId, `dev-${suffix}`]
+    `INSERT INTO shared_cart_items (restaurant_id, cart_id, menu_item_id, quantity)
+     VALUES ($1, $2, $3, 1)`,
+    [tenantId, cartId, itemId]
   );
   await admin.query(
-    `INSERT INTO cart_proposals (restaurant_id, cart_id, table_session_id, proposer_device_hash, action, menu_item_id, quantity)
-     VALUES ($1, $2, $3, $4, 'add', $5, 1)`,
-    [tenantId, cartId, sessionId, `dev-${suffix}`, itemId]
+    `INSERT INTO cart_proposals (restaurant_id, table_session_id, base_cart_version, operations, expires_at)
+     VALUES ($1, $2, 1, '[]'::jsonb, now() + interval '5 minutes')`,
+    [tenantId, sessionId]
   );
   await admin.query(
     `INSERT INTO orders (
        id, restaurant_id, table_session_id, cart_id, status,
-       subtotal_paise, tax_paise, total_paise, idempotency_key,
-       expected_ready_at, is_updated
+       idempotency_key, expected_ready_at, is_updated
      )
-     VALUES ($1, $2, $3, $4, 'Accepted', 25000, 1250, 26250, $5, now() + interval '10 minutes', false)`,
+     VALUES ($1, $2, $3, $4, 'Accepted', $5, now() + interval '10 minutes', false)`,
     [orderId, tenantId, sessionId, cartId, `idem-${suffix}`]
   );
   await admin.query(
@@ -160,14 +159,14 @@ async function seedTenantData(
     [tenantId, orderId, itemId]
   );
   await admin.query(
-    `INSERT INTO allergy_declarations (restaurant_id, table_session_id, order_id, details, expires_at)
-     VALUES ($1, $2, $3, 'No nuts', now() + interval '4 hours')`,
-    [tenantId, sessionId, orderId]
+    `INSERT INTO allergy_declarations (restaurant_id, order_id, details_text)
+     VALUES ($1, $2, 'No nuts')`,
+    [tenantId, orderId]
   );
   await admin.query(
-    `INSERT INTO service_requests (restaurant_id, table_session_id, table_id, type)
-     VALUES ($1, $2, $3, 'water')`,
-    [tenantId, sessionId, tableId]
+    `INSERT INTO service_requests (restaurant_id, table_session_id, request_type, escalate_at)
+     VALUES ($1, $2, 'water', now() + interval '5 minutes')`,
+    [tenantId, sessionId]
   );
   await admin.query(
     `INSERT INTO bills (
@@ -179,9 +178,9 @@ async function seedTenantData(
     [billId, tenantId, sessionId]
   );
   await admin.query(
-    `INSERT INTO payment_attempts (id, restaurant_id, bill_id, provider, amount_paise)
-     VALUES ($1, $2, $3, 'test_simulator', 26250)`,
-    [paymentAttemptId, tenantId, billId]
+    `INSERT INTO payment_attempts (id, restaurant_id, bill_id, method, amount_paise, idempotency_key)
+     VALUES ($1, $2, $3, 'upi', 26250, $4)`,
+    [paymentAttemptId, tenantId, billId, `pay-${suffix}`]
   );
   await admin.query(
     `INSERT INTO payment_webhook_events (restaurant_id, provider, provider_event_id, payload)
@@ -189,28 +188,28 @@ async function seedTenantData(
     [tenantId, `evt-${suffix}`]
   );
   await admin.query(
-    `INSERT INTO loyalty_cards (id, restaurant_id, primary_diner_id, stamp_count)
-     VALUES ($1, $2, $3, 1)`,
-    [cardId, tenantId, dinerId]
+    `INSERT INTO loyalty_cards (id, restaurant_id, primary_diner_id, verified_email, stamp_count)
+     VALUES ($1, $2, $3, $4, 1)`,
+    [cardId, tenantId, dinerId, `loy-${suffix}@example.com`]
   );
   await admin.query(
-    `INSERT INTO stamp_ledger_entries (restaurant_id, loyalty_card_id, primary_diner_id, bill_id)
-     VALUES ($1, $2, $3, $4)`,
+    `INSERT INTO stamp_ledger_entries (restaurant_id, loyalty_card_id, primary_diner_id, bill_id, earned_date, delta)
+     VALUES ($1, $2, $3, $4, CURRENT_DATE, 1)`,
     [tenantId, cardId, dinerId, billId]
   );
   await admin.query(
-    `INSERT INTO reward_redemptions (restaurant_id, loyalty_card_id, bill_id, reward_tier, discount_paise)
-     VALUES ($1, $2, $3, 'tier_3_stamps', 5000)`,
+    `INSERT INTO reward_redemptions (restaurant_id, loyalty_card_id, bill_id, reward_tier)
+     VALUES ($1, $2, $3, '5_stamp')`,
     [tenantId, cardId, billId]
   );
   await admin.query(
-    `INSERT INTO marketing_consents (restaurant_id, primary_diner_id, opted_in)
-     VALUES ($1, $2, true)`,
+    `INSERT INTO marketing_consents (restaurant_id, primary_diner_id, opted_in, notice_version, source)
+     VALUES ($1, $2, true, 'v1', 'loyalty_enroll')`,
     [tenantId, dinerId]
   );
   await admin.query(
-    `INSERT INTO audit_events (restaurant_id, actor_type, action)
-     VALUES ($1, 'staff', 'test.seed')`,
+    `INSERT INTO audit_events (restaurant_id, actor_type, action, target_type)
+     VALUES ($1, 'staff', 'test.seed', 'restaurant')`,
     [tenantId]
   );
   await admin.query(
@@ -226,24 +225,24 @@ async function seedTenantData(
     [tenantId, dinerId, `loy-${suffix}@example.com`, `loy-otp-${suffix}`, `ip-${suffix}`, `dev-${suffix}`]
   );
   await admin.query(
-    `INSERT INTO loyalty_access_sessions (restaurant_id, primary_diner_id, token_hash, expires_at)
-     VALUES ($1, $2, $3, now() + interval '1 hour')`,
-    [tenantId, dinerId, `loy-sess-${suffix}`]
+    `INSERT INTO loyalty_access_sessions (restaurant_id, primary_diner_id, loyalty_card_id, token_hash, expires_at)
+     VALUES ($1, $2, $3, $4, now() + interval '1 hour')`,
+    [tenantId, dinerId, cardId, `loy-sess-${suffix}`]
   );
   await admin.query(
-    `INSERT INTO recovery_states (id, restaurant_id, status, reason)
-     VALUES ($1, $2, 'inactive', 'normal')`,
+    `INSERT INTO recovery_states (id, restaurant_id, is_active)
+     VALUES ($1, $2, false)`,
     [recoveryId, tenantId]
   );
   await admin.query(
-    `INSERT INTO recovery_order_checks (restaurant_id, recovery_state_id, order_id, status)
-     VALUES ($1, $2, $3, 'pending')`,
-    [tenantId, recoveryId, orderId]
+    `INSERT INTO recovery_order_checks (restaurant_id, order_id, recorded_state)
+     VALUES ($1, $2, 'needs_check')`,
+    [tenantId, orderId]
   );
   await admin.query(
-    `INSERT INTO recovery_table_checks (restaurant_id, recovery_state_id, table_id, status)
-     VALUES ($1, $2, $3, 'pending')`,
-    [tenantId, recoveryId, tableId]
+    `INSERT INTO recovery_table_checks (restaurant_id, table_id, payments_reconciled, codes_reconciled)
+     VALUES ($1, $2, false, false)`,
+    [tenantId, tableId]
   );
 
   return { outletId, tableId, sessionId, orderId, billId };
@@ -269,7 +268,7 @@ test(
     const apiPool = await createAppApiUserPool(TEST_DB_URL!);
     try {
       await withTenantTransaction(apiPool, TENANT_A, async (client) => {
-        // 1. Cross-tenant SELECT returns 0 rows on all 32 tenant tables
+        // 1. Cross-tenant SELECT returns 0 rows on all 31 tenant tables
         for (const table of ALL_TENANT_TABLES) {
           const col = table === "restaurants" ? "id" : "restaurant_id";
           const res = await client.query(
@@ -278,35 +277,43 @@ test(
           );
           assert.equal(res.rowCount, 0, `Expected 0 cross-tenant rows on ${table}`);
         }
+      });
 
-        // 2. Cross-tenant INSERT is denied by RLS WITH CHECK (42501)
-        await assert.rejects(
-          () =>
+      // 2. Cross-tenant INSERT is denied by RLS WITH CHECK (42501) — separate transactions so 42501 doesn't abort subsequent checks
+      await assert.rejects(
+        () =>
+          withTenantTransaction(apiPool, TENANT_A, (client) =>
             client.query(
               `INSERT INTO outlets (restaurant_id, name) VALUES ($1, 'Hack Outlet')`,
               [TENANT_B]
-            ),
-          { code: "42501" }
-        );
-        await assert.rejects(
-          () =>
+            )
+          ),
+        { code: "42501" }
+      );
+      await assert.rejects(
+        () =>
+          withTenantTransaction(apiPool, TENANT_A, (client) =>
             client.query(
               `INSERT INTO bills (restaurant_id, table_session_id, subtotal_paise, tax_paise, total_paise, loyalty_offer_outcome, rating_score)
                VALUES ($1, $2, 100, 5, 105, 'accepted', 5)`,
               [TENANT_B, tenantBIds.sessionId]
-            ),
-          { code: "42501" }
-        );
-        await assert.rejects(
-          () =>
+            )
+          ),
+        { code: "42501" }
+      );
+      await assert.rejects(
+        () =>
+          withTenantTransaction(apiPool, TENANT_A, (client) =>
             client.query(
-              `INSERT INTO orders (restaurant_id, table_session_id, status, subtotal_paise, tax_paise, total_paise, idempotency_key, expected_ready_at, is_updated)
-               VALUES ($1, $2, 'Accepted', 100, 5, 105, 'hack-idem', now(), true)`,
+              `INSERT INTO orders (restaurant_id, table_session_id, status, idempotency_key, expected_ready_at, is_updated)
+               VALUES ($1, $2, 'Accepted', 'hack-idem', now(), true)`,
               [TENANT_B, tenantBIds.sessionId]
-            ),
-          { code: "42501" }
-        );
+            )
+          ),
+        { code: "42501" }
+      );
 
+      await withTenantTransaction(apiPool, TENANT_A, async (client) => {
         // 3. Cross-tenant UPDATE and DELETE affect 0 rows (including new columns on bills & orders)
         const updBill = await client.query(
           `UPDATE bills SET loyalty_offer_outcome = 'declined', rating_score = 1 WHERE id = $1`,
