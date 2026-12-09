@@ -116,7 +116,7 @@ test("ServiceRequestsService sets 120s deadline, escalates overdue requests once
   assert.equal(countAcked, 0);
 
   // 3. Unacknowledged overdue request (simulating server restart recovery) -> two concurrent sweeps escalate once
-  const req2 = await service.createRequest(REST_ID, SESSION_ID, "water");
+  await service.createRequest(REST_ID, SESSION_ID, "water");
   mock.requests[1].escalate_at = new Date(Date.now() - 5000);
   const [c1, c2] = await Promise.all([
     service.sweepDueEscalations(),
