@@ -9,8 +9,8 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test dist/**/*.test.js",
-    "test:integration": "node --test --test-concurrency=1 dist/integration/*.integration.js dist/policies/rls-check.test.js",
+    "test": "node --test \"dist/**/*.test.js\"",
+    "test:integration": "node --test --test-concurrency=1 \"dist/integration/*.integration.js\" dist/policies/rls-check.test.js",
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed": "tsx src/db/seed-prototype.ts",
     "auth:bootstrap-admin": "tsx src/auth/bootstrap-admin.ts"
