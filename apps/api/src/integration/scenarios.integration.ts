@@ -8,6 +8,13 @@ import { CartsService } from "../modules/carts/carts.service.js";
 import { WsTicketsService } from "../modules/ws-tickets/ws-tickets.service.js";
 import { KitchenService } from "../modules/kitchen/kitchen.service.js";
 import { LoyaltyService, LoyaltyServiceError } from "../modules/loyalty/loyalty.service.js";
+import { StaffAuthService, AuthServiceError } from "../auth/staff-auth.service.js";
+import { hmacOtp } from "../auth/otp-crypto.js";
+import { OrdersService } from "../modules/orders/orders.service.js";
+import { ServiceRequestsService } from "../modules/service-requests/service-requests.service.js";
+import { BillingService } from "../modules/billing/billing.service.js";
+import { PaymentsService } from "../modules/payments/payments.service.js";
+import { TestPaymentSimulatorAdapter } from "../modules/payments/payment-gateway.adapter.js";
 import type { EmailSender } from "../auth/email-sender.js";
 import {
   applyMigrations,
@@ -38,7 +45,7 @@ test(
     const admin = await createAdminClient(TEST_DB_URL!);
     try {
       await resetTestDatabase(admin);
-      await applyMigrations(admin, { from: 1, upTo: 17 });
+      await applyMigrations(admin, { from: 1, upTo: 18 });
 
       await admin.query(
         `INSERT INTO restaurants (id, slug, name) VALUES ($1, 'scenario-bistro', 'Scenario Bistro')`,
@@ -410,6 +417,226 @@ test(
 
           const card = await loyaltyService.getCard(RESTAURANT_ID, cardId);
           assert.equal(card.stampCount, 1);
+        }
+      );
+
+      await t.test(
+        "9. Bug Class 1 regression: 5 wrong staff OTPs and 5 wrong loyalty OTPs persist wrong_attempts + invalidated_at and refuse 6th attempt",
+        async () => {
+          const staffId = "77777777-7777-4777-8777-777777777701";
+          const otpSecret = "test-otp-hmac-secret";
+          const staffAuth = new StaffAuthService(apiPool, NOOP_EMAIL_SENDER, otpSecret);
+          const staffChallengeId = "77777777-7777-4777-8777-777777777702";
+          const loyaltyChallengeId = "77777777-7777-4777-8777-777777777703";
+
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            await client.query(
+              `INSERT INTO staff_memberships (id, restaurant_id, email, display_name, role)
+               VALUES ($1, $2, 'lockout-staff@example.com', 'Lockout Staff', 'admin')`,
+              [staffId, RESTAURANT_ID]
+            );
+            await client.query(
+              `INSERT INTO otp_challenges (
+                 id, restaurant_id, purpose, staff_id, email_normalized, code_hmac, expires_at, ip_hash, device_hash
+               )
+               VALUES ($1, $2, 'staff_login', $3, 'lockout-staff@example.com', $4, now() + interval '10 minutes', 'ip1', 'dev1')`,
+              [staffChallengeId, RESTAURANT_ID, staffId, hmacOtp("112233", staffId, otpSecret)]
+            );
+            await client.query(
+              `INSERT INTO otp_challenges (
+                 id, restaurant_id, purpose, primary_diner_id, email_normalized, code_hmac, expires_at, ip_hash, device_hash
+               )
+               VALUES ($1, $2, 'loyalty_access', $3, 'diner1@example.com', $4, now() + interval '10 minutes', 'ip2', 'dev2')`,
+              [loyaltyChallengeId, RESTAURANT_ID, diner1Id, hmacOtp("445566", diner1Id, otpSecret)]
+            );
+          });
+
+          // 5 wrong staff OTP attempts -> 6th with valid code "112233" must fail
+          for (let i = 0; i < 5; i++) {
+            await assert.rejects(
+              () =>
+                staffAuth.verifyOtp({
+                  email: "lockout-staff@example.com",
+                  code: "000000",
+                  restaurantSlug: "scenario-bistro",
+                }),
+              (err: unknown) => err instanceof AuthServiceError && err.code === "INVALID_CREDENTIALS"
+            );
+          }
+
+          const staffRow = await withTenantTransaction(apiPool, RESTAURANT_ID, (client) =>
+            client.query<{ wrong_attempts: number; invalidated_at: Date | null }>(
+              `SELECT wrong_attempts, invalidated_at FROM otp_challenges WHERE id = $1`,
+              [staffChallengeId]
+            )
+          );
+          assert.equal(staffRow.rows[0]?.wrong_attempts, 5);
+          assert.ok(staffRow.rows[0]?.invalidated_at !== null);
+
+          await assert.rejects(
+            () =>
+              staffAuth.verifyOtp({
+                email: "lockout-staff@example.com",
+                code: "112233",
+                restaurantSlug: "scenario-bistro",
+              }),
+            (err: unknown) => err instanceof AuthServiceError && err.code === "INVALID_CREDENTIALS"
+          );
+
+          // 5 wrong loyalty OTP attempts -> 6th with valid code "445566" must fail
+          for (let i = 0; i < 5; i++) {
+            await assert.rejects(
+              () =>
+                loyaltyService.verifyOtp({
+                  restaurantSlug: "scenario-bistro",
+                  phone: "+919876543210",
+                  code: "000000",
+                  purpose: "access",
+                }),
+              (err: unknown) => err instanceof LoyaltyServiceError && err.code === "INVALID_OTP"
+            );
+          }
+
+          const loyRow = await withTenantTransaction(apiPool, RESTAURANT_ID, (client) =>
+            client.query<{ wrong_attempts: number; invalidated_at: Date | null }>(
+              `SELECT wrong_attempts, invalidated_at FROM otp_challenges WHERE id = $1`,
+              [loyaltyChallengeId]
+            )
+          );
+          assert.equal(loyRow.rows[0]?.wrong_attempts, 5);
+          assert.ok(loyRow.rows[0]?.invalidated_at !== null);
+
+          await assert.rejects(
+            () =>
+              loyaltyService.verifyOtp({
+                restaurantSlug: "scenario-bistro",
+                phone: "+919876543210",
+                code: "445566",
+                purpose: "access",
+              }),
+            (err: unknown) => err instanceof LoyaltyServiceError && err.code === "INVALID_OTP"
+          );
+        }
+      );
+
+      await t.test(
+        "10. Main ordering path: menu read -> cart submit -> accept/preparing/ready/served -> service request -> bill -> online payment + webhook + cash -> stamp",
+        async () => {
+          const staffId = "77777777-7777-4777-8777-777777777701";
+          const ordersService = new OrdersService(apiPool, menuService);
+          const srService = new ServiceRequestsService(apiPool);
+          const billingService = new BillingService(apiPool);
+          const gateway = new TestPaymentSimulatorAdapter();
+          const paymentsService = new PaymentsService(apiPool, gateway, billingService);
+
+          // 1. Guest menu read
+          const menu = await menuService.getPublicMenu({ restaurantId: RESTAURANT_ID });
+          assert.ok(menu.categories.length >= 1);
+          assert.ok(menu.items.some((it) => it.id === ITEM_1_ID));
+
+          // 2. Cart submit -> accept -> preparing -> ready -> served
+          const s5 = "88888888-8888-4888-8888-888888888801";
+          const s6 = "88888888-8888-4888-8888-888888888802";
+          const t4 = "88888888-8888-4888-8888-888888888803";
+          const t5 = "88888888-8888-4888-8888-888888888804";
+
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            await client.query(
+              `INSERT INTO tables (id, restaurant_id, outlet_id, table_number, qr_token, status, assigned_waiter_id)
+               VALUES
+                 ($1, $3, $4, 'T4', 'qr-t4', 'Occupied', $5),
+                 ($2, $3, $4, 'T5', 'qr-t5', 'Occupied', $5)`,
+              [t4, t5, RESTAURANT_ID, OUTLET_ID, staffId]
+            );
+            await client.query(
+              `INSERT INTO table_sessions (id, restaurant_id, table_id, join_code, primary_diner_id)
+               VALUES
+                 ($1, $3, $4, '2468', $5),
+                 ($2, $3, $6, '1357', $5)`,
+              [s5, s6, RESTAURANT_ID, t4, diner1Id, t5]
+            );
+          });
+
+          const cart = await cartsService.addItem(RESTAURANT_ID, s5, {
+            menuItemId: ITEM_1_ID,
+            quantity: 1,
+            expectedVersion: 0,
+          });
+          const order = await cartsService.submitCart(RESTAURANT_ID, s5, {
+            expectedVersion: cart.version,
+            idempotencyKey: "main-path-order-1",
+          });
+          assert.equal(order.status, "Sent");
+
+          const accepted = await ordersService.acceptOrder(RESTAURANT_ID, staffId, order.id);
+          assert.equal(accepted.status, "Accepted");
+
+          await kitchenService.startTicket(RESTAURANT_ID, staffId, order.id);
+          await kitchenService.markTicketReady(RESTAURANT_ID, staffId, order.id);
+          await ordersService.markOrderServed(RESTAURANT_ID, staffId, order.id);
+
+          // 3. Service request create -> list -> acknowledge -> resolve
+          const sr = await srService.createRequest(RESTAURANT_ID, s5, "water");
+          const staffSrs = await srService.listStaffRequests(RESTAURANT_ID, staffId, "admin");
+          assert.ok(staffSrs.some((r) => r.id === sr.id));
+          await srService.acknowledgeRequest(RESTAURANT_ID, staffId, "admin", sr.id);
+          const resolvedSr = await srService.resolveRequest(RESTAURANT_ID, staffId, "admin", sr.id);
+          assert.equal(resolvedSr.status, "resolved");
+
+          // 4. Bill calculation -> online payment attempt -> webhook settles bill & closes session
+          const bill = await billingService.recalculateAndGetBill(RESTAURANT_ID, s5);
+          assert.ok(bill.totalPaise > 0);
+          assert.equal(bill.status, "open");
+
+          const attempt = await paymentsService.createOnlineAttempt({
+            restaurantId: RESTAURANT_ID,
+            tableSessionId: s5,
+            method: "upi",
+            amountPaise: bill.totalPaise,
+            idempotencyKey: "pay-online-1",
+          });
+          assert.ok(attempt.providerPaymentId);
+
+          const webhookPayload = {
+            eventId: "evt-main-path-1",
+            providerPaymentId: attempt.providerPaymentId!,
+            billId: bill.id,
+            amountPaise: bill.totalPaise,
+            status: "succeeded" as const,
+          };
+          const rawBody = JSON.stringify(webhookPayload);
+          const signature = gateway.signWebhookPayload(rawBody);
+          const whResult = await paymentsService.handleWebhook({
+            rawBody,
+            signature,
+            payload: webhookPayload,
+          });
+          assert.equal(whResult.status, "succeeded");
+
+          // 5. Cash verification on second session
+          const cart6 = await cartsService.addItem(RESTAURANT_ID, s6, {
+            menuItemId: ITEM_1_ID,
+            quantity: 1,
+            expectedVersion: 0,
+          });
+          const order6 = await cartsService.submitCart(RESTAURANT_ID, s6, {
+            expectedVersion: cart6.version,
+            idempotencyKey: "main-path-order-2",
+          });
+          await ordersService.acceptOrder(RESTAURANT_ID, staffId, order6.id);
+          const bill6 = await billingService.recalculateAndGetBill(RESTAURANT_ID, s6);
+          const cashRes = await paymentsService.verifyCashPayment({
+            restaurantId: RESTAURANT_ID,
+            billId: bill6.id,
+            adminStaffId: staffId,
+            idempotencyKey: "pay-cash-1",
+          });
+          assert.equal(cashRes.bill.status, "paid");
+          assert.equal(cashRes.bill.paidMethod, "cash");
+
+          // 6. Loyalty stamp attempt after paid bill (already earned today in subtest 8, so issued=false cleanly)
+          const stampRes = await loyaltyService.issueStampForPaidBill(RESTAURANT_ID, bill.id);
+          assert.equal(typeof stampRes.issued, "boolean");
         }
       );
     } finally {

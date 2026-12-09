@@ -190,7 +190,9 @@ export class StaffAuthService {
     const sessionToken = generateSessionToken();
     const tokenHash = hashToken(sessionToken);
 
-    const expiresAt = await withTenantTransaction(
+    const outcome = await withTenantTransaction<
+      { expiresAt: string } | { error: AuthServiceError }
+    >(
       this.pool,
       staff.restaurant_id,
       async (client) => {
@@ -234,7 +236,9 @@ export class StaffAuthService {
              WHERE id = $1 AND purpose = 'staff_login'`,
             [challenge.id, nextAttempts, invalidate]
           );
-          throw new AuthServiceError(401, "INVALID_CREDENTIALS", "Invalid or expired code.");
+          return {
+            error: new AuthServiceError(401, "INVALID_CREDENTIALS", "Invalid or expired code."),
+          };
         }
 
         await client.query(
@@ -249,9 +253,15 @@ export class StaffAuthService {
           [staff.restaurant_id, staff.staff_id, tokenHash, String(OTP_POLICY.SESSION_EXPIRY_HOURS)]
         );
 
-        return sessRes.rows[0].expires_at.toISOString();
+        return { expiresAt: sessRes.rows[0].expires_at.toISOString() };
       }
     );
+
+    if ("error" in outcome) {
+      throw outcome.error;
+    }
+
+    const expiresAt = outcome.expiresAt;
 
     return {
       sessionToken,

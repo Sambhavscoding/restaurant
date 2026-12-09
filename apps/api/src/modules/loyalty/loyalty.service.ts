@@ -382,7 +382,9 @@ export class LoyaltyService {
     const restaurant = await this.resolveRestaurantId(params.restaurantSlug);
     const { phoneHash } = this.normalizeAndHashPhone(params.phone, restaurant.id);
 
-    return withTenantTransaction(this.pool, restaurant.id, async (client) => {
+    const outcome = await withTenantTransaction<
+      { sessionToken: string; card: LoyaltyCardDto } | { error: LoyaltyServiceError }
+    >(this.pool, restaurant.id, async (client) => {
       const dinerRes = await client.query<{ id: string }>(
         `SELECT id FROM primary_diners WHERE phone_hash = $1 LIMIT 1`,
         [phoneHash]
@@ -430,7 +432,7 @@ export class LoyaltyService {
            WHERE id = $1 AND purpose = $2`,
           [ch.id, challengePurpose, nextAttempts, invalidate]
         );
-        throw new LoyaltyServiceError("INVALID_OTP", "Invalid verification code.", 401);
+        return { error: new LoyaltyServiceError("INVALID_OTP", "Invalid verification code.", 401) };
       }
 
       await client.query(
@@ -482,6 +484,12 @@ export class LoyaltyService {
       const card = await this.loadCardDetails(client, cardRow);
       return { sessionToken, card };
     });
+
+    if ("error" in outcome) {
+      throw outcome.error;
+    }
+
+    return outcome;
   }
 
   async lookupSession(token: string): Promise<{

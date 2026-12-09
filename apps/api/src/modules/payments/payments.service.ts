@@ -476,8 +476,7 @@ export class PaymentsService {
       `UPDATE table_sessions
        SET status = 'closed',
            closed_at = now(),
-           controller_revoked_at = COALESCE(controller_revoked_at, now()),
-           updated_at = now()
+           controller_revoked_at = COALESCE(controller_revoked_at, now())
        WHERE id = $1
        RETURNING table_id`,
       [bill.table_session_id]
