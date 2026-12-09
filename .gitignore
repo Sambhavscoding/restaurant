@@ -37,3 +37,11 @@ Thumbs.db
 .vercel
 .idea/
 .vscode/
+
+# Private planning & pitch docs (never commit)
+.claude/
+docs/private/
+restaurant-repeat-visits.prd.md
+restaurant-ordering-architecture-updated
+restaurant-qr-ordering.md
+docs/runbooks/phone-demo-runbook.md
