@@ -1,0 +1,16 @@
+#!/bin/sh
+set -e
+
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks protect --staged --redact --verbose
+else
+  echo "gitleaks not installed locally; running basic staged secret pattern check..."
+  if git diff --cached --name-only | grep -E '(^|/)\.env($|\.)' | grep -qv '\.env\.example$'; then
+    echo "ERROR: Attempting to commit an .env file!"
+    exit 1
+  fi
+  if git diff --cached -U0 | grep -E '^\+' | grep -E '(postgres(ql)?://[^/[:space:]:@]+:[^/[:space:]@]+@|\bre_[A-Za-z0-9_]{10,}|sb_secret_|eyJhbGciOi)'; then
+    echo "ERROR: Potential secret detected in staged diff!"
+    exit 1
+  fi
+fi
