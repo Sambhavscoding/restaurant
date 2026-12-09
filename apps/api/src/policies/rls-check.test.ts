@@ -11,6 +11,13 @@ import {
 import { withTenantTransaction } from "../db/tenant-context.js";
 import { createDbPool } from "../db/pool.js";
 import { loadApiConfig } from "../config/env.js";
+import {
+  applyMigrations,
+  assertSafeTestDatabaseUrl,
+  createAdminClient,
+  createAppApiUserPool,
+  resetTestDatabase,
+} from "../integration/test-db.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS_DIR = path.resolve(__dirname, "../../../../supabase/migrations");
@@ -160,11 +167,36 @@ test("migrations enforce FORCE ROW LEVEL SECURITY and tenant_isolation on all do
 });
 
 test(
-  "live Supabase RLS check denies cross-restaurant reads and writes",
-  { skip: !process.env.SUPABASE_DB_URL ? "SUPABASE_DB_URL not set" : false },
+  "live PostgreSQL RLS check denies cross-restaurant reads and writes",
+  { skip: !process.env.TEST_DATABASE_URL ? "TEST_DATABASE_URL not set" : false },
   async () => {
-    const cfg = loadApiConfig();
-    const pool = createDbPool(cfg);
+    const safeUrl = assertSafeTestDatabaseUrl(process.env.TEST_DATABASE_URL);
+    const admin = await createAdminClient(safeUrl);
+    try {
+      const tableCheck = await admin.query<{ exists: string | null }>(
+        `SELECT to_regclass('public.outlets')::text AS exists`
+      );
+      if (!tableCheck.rows[0]?.exists) {
+        await resetTestDatabase(admin);
+        await applyMigrations(admin, { from: 1, upTo: 17 });
+      }
+      await admin.query(
+        `INSERT INTO restaurants (id, slug, name)
+         VALUES ($1, 'rls-live-a', 'RLS Live A'), ($2, 'rls-live-b', 'RLS Live B')
+         ON CONFLICT (id) DO NOTHING`,
+        [TENANT_A, TENANT_B]
+      );
+      await admin.query(
+        `INSERT INTO outlets (id, restaurant_id, name)
+         VALUES ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', $1, 'Outlet B')
+         ON CONFLICT (id) DO NOTHING`,
+        [TENANT_B]
+      );
+    } finally {
+      await admin.end();
+    }
+
+    const pool = await createAppApiUserPool(safeUrl);
     try {
       await withTenantTransaction(pool, TENANT_A, async (client) => {
         const res = await client.query<{ id: string }>(
@@ -172,6 +204,15 @@ test(
           [TENANT_B]
         );
         assert.equal(res.rowCount, 0);
+
+        await assert.rejects(
+          () =>
+            client.query(
+              "INSERT INTO outlets (restaurant_id, name) VALUES ($1, 'Cross Tenant Write')",
+              [TENANT_B]
+            ),
+          { code: "42501" }
+        );
       });
     } finally {
       await pool.end();

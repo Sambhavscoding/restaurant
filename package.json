@@ -13,7 +13,8 @@
     "dev:api": "npm run dev --workspace=@restaurant/api",
     "build": "npm run build --workspace=@restaurant/shared && npm run build --workspace=@restaurant/api && npm run build --workspace=@restaurant/web",
     "typecheck": "npm run typecheck --workspace=@restaurant/shared && npm run typecheck --workspace=@restaurant/api && npm run typecheck --workspace=@restaurant/web",
-    "test": "npm run test --workspace=@restaurant/shared && npm run test --workspace=@restaurant/api && npm run test --workspace=@restaurant/web"
+    "test": "npm run test --workspace=@restaurant/shared && npm run test --workspace=@restaurant/api && npm run test --workspace=@restaurant/web",
+    "test:integration": "npm run test:integration --workspace=@restaurant/api"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",
