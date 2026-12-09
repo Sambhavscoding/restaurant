@@ -4,7 +4,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { ItemsUnavailableError, MenuService } from "../menu/menu.service.js";
 import {
-  CartServiceError,
   CartsService,
   CartVersionConflictError,
   computeTaxPaise,

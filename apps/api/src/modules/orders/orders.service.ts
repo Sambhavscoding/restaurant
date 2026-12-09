@@ -329,7 +329,7 @@ export class OrdersService {
 
   /**
    * Records waiter's customer & kitchen allergy check and accepts the held order in one transaction.
-   * Never copies allergy text into audit_events or kitchen_tickets.
+   * Never copies allergy text into audit_events.
    */
   async recordAllergyCheckAndAccept(
     restaurantId: string,

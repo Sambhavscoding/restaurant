@@ -13,11 +13,7 @@ Single-outlet dine-in ordering system (15–20 tables) built as a Next.js/TypeSc
 
 ## Local Development
 
-1. Copy environment templates (do not commit `.env` files):
-   ```bash
-   cp apps/api/.env.example apps/api/.env
-   cp apps/web/.env.example apps/web/.env.local
-   ```
+1. Copy environment variables from `.env.example` into `apps/api/.env` and `apps/web/.env.local` (never commit `.env` files).
 2. Install dependencies from the repository root:
    ```bash
    npm install
@@ -36,7 +32,8 @@ Single-outlet dine-in ordering system (15–20 tables) built as a Next.js/TypeSc
 
 - Typecheck all workspaces: `npm run typecheck`
 - Build all workspaces: `npm run build`
-- Run tests: `npm run test`
+- Run unit tests: `npm test`
+- Run PostgreSQL integration tests (requires `docker compose up -d` and `TEST_DATABASE_URL`): `npm run test:integration`
 
 ## Deployment Shape (Pitch Prototype)
 
