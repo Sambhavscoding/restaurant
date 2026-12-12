@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   API_PATHS,
@@ -26,9 +26,13 @@ export function AiChatPanel() {
   const [message, setMessage] = useState("");
   const [cart, setCart] = useState<TableCartDto | null>(null);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
+  const [confirmedProposalIds, setConfirmedProposalIds] = useState<Set<string>>(() => new Set());
+  const [confirmingProposalId, setConfirmingProposalId] = useState<string | null>(null);
+  const [callingWaiter, setCallingWaiter] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
 
   const loadCart = useCallback(async () => {
     const res = await fetch(API_PATHS.CART_CURRENT, {
@@ -47,18 +51,67 @@ export function AiChatPanel() {
     actorType: "guest",
     onFetchSnapshot: loadCart,
     onEvent: (event) => {
-      if (event.type === "cart.updated" || event.type === "table.moved") {
+      if (
+        event.type === "cart.updated" ||
+        event.type === "table.moved" ||
+        event.type === "table.allergy_hold_changed"
+      ) {
         void loadCart();
       }
     },
   });
 
+  useEffect(() => {
+    function handleVisibilityChange() {
+      if (document.visibilityState === "visible") {
+        void loadCart();
+      }
+    }
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
+  }, [loadCart]);
+
+  async function handleCallWaiter() {
+    if (callingWaiter) return;
+    setCallingWaiter(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(API_PATHS.SERVICE_REQUESTS_GUEST, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        credentials: "include",
+        body: JSON.stringify({ requestType: "call_waiter" }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data?.error?.message ?? "Could not notify waiter.");
+        return;
+      }
+      setNotice("Waiter notified! They will be right with you.");
+    } catch {
+      setError("Network error while calling waiter.");
+    } finally {
+      setCallingWaiter(false);
+    }
+  }
+
   async function handleSend() {
     const clean = message.trim();
-    if (!clean) return;
+    if (!clean || sendingRef.current) return;
+    sendingRef.current = true;
     setSending(true);
     setError(null);
     setNotice(null);
+
+    const recentHistory = turns.slice(-6).map((t) => ({
+      role: t.role,
+      content: t.text,
+    }));
+
     setTurns((prev) => [
       ...prev,
       { id: `u-${Date.now()}`, role: "user", text: clean },
@@ -77,6 +130,7 @@ export function AiChatPanel() {
           message: clean,
           language,
           baseCartVersion: cart?.version ?? 0,
+          history: recentHistory,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -96,34 +150,53 @@ export function AiChatPanel() {
           fallbackToTapMenu: chatRes.fallbackToTapMenu,
         },
       ]);
+      if (chatRes.intent === "allergy_question") {
+        void loadCart();
+      }
+    } catch {
+      setError("Network error while contacting assistant. Please use Tap Menu.");
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   }
 
   async function handleConfirmProposal(proposal: CartProposalDto) {
+    if (confirmingProposalId || confirmedProposalIds.has(proposal.id)) return;
+    setConfirmingProposalId(proposal.id);
     setError(null);
     setNotice(null);
-    const res = await fetch(API_PATHS.CART_APPLY_PROPOSAL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "fetch",
-      },
-      credentials: "include",
-      body: JSON.stringify({
-        proposalId: proposal.id,
-        expectedVersion: cart?.version ?? proposal.baseCartVersion,
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setError(data?.error?.message ?? "Could not apply proposal. Try Tap Menu.");
-      return;
+    try {
+      const res = await fetch(API_PATHS.CART_APPLY_PROPOSAL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        credentials: "include",
+        body: JSON.stringify({
+          proposalId: proposal.id,
+          expectedVersion: cart?.version ?? proposal.baseCartVersion,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data?.error?.message ?? "Could not apply proposal. Try Tap Menu.");
+        return;
+      }
+      setConfirmedProposalIds((prev) => new Set(prev).add(proposal.id));
+      setCart(data.cart as TableCartDto);
+      setNotice("Proposed items added to your table cart!");
+    } catch {
+      setError("Network error while adding proposal to cart.");
+    } finally {
+      setConfirmingProposalId(null);
     }
-    setCart(data.cart as TableCartDto);
-    setNotice("Proposed items added to your table cart!");
   }
+
+  const latestTurnIndex = turns.length - 1;
+  const allergyHeld = Boolean(cart?.allergyHold);
+  const aiChatDisabled = cart?.aiChatEnabled === false;
 
   return (
     <div style={{ display: "grid", gap: "1rem" }}>
@@ -135,6 +208,14 @@ export function AiChatPanel() {
         <Link href="/table/cart" className="btn">
           View Cart ({cart?.items.reduce((s, i) => s + i.quantity, 0) ?? 0})
         </Link>
+        <button
+          type="button"
+          className="btn"
+          disabled={callingWaiter}
+          onClick={() => void handleCallWaiter()}
+        >
+          {callingWaiter ? "Calling Waiter..." : "Call Waiter"}
+        </button>
         <select
           value={language}
           onChange={(e) => setLanguage(e.target.value as SupportedLanguage)}
@@ -148,80 +229,132 @@ export function AiChatPanel() {
         </select>
       </div>
 
-      {error && <p className="badge badge-warn">{error}</p>}
+      {allergyHeld && (
+        <div
+          className="banner"
+          role="alert"
+          style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}
+        >
+          <span>
+            <strong>Allergy Check Hold Active:</strong> Ordering is paused while your waiter checks with the kitchen.
+          </span>
+          <button
+            type="button"
+            className="btn"
+            disabled={callingWaiter}
+            onClick={() => void handleCallWaiter()}
+          >
+            {callingWaiter ? "Calling..." : "Call Waiter"}
+          </button>
+        </div>
+      )}
+
+      {error && <p className="badge badge-warn" role="alert">{error}</p>}
       {notice && <p className="badge badge-ok">{notice}</p>}
 
       <section className="card" style={{ display: "grid", gap: "0.75rem" }}>
-        <h2>Menu Assistant (Dummy Prototype Adapter)</h2>
+        <h2>Menu Assistant</h2>
         {turns.length === 0 ? (
           <p style={{ color: "var(--muted)", fontSize: "0.9rem" }}>
             Ask about dishes, prices, or propose items in English, Hindi, Hinglish, or Bengali. You confirm every cart change.
           </p>
         ) : (
           <div style={{ display: "grid", gap: "0.6rem" }}>
-            {turns.map((turn) => (
-              <div
-                key={turn.id}
-                style={{
-                  padding: "0.65rem",
-                  borderRadius: "8px",
-                  background:
-                    turn.role === "user" ? "var(--surface-alt, #f5f0e8)" : "var(--surface, #fff)",
-                  border: "1px solid var(--border)",
-                }}
-              >
-                <strong>{turn.role === "user" ? "You" : "Assistant"}:</strong> {turn.text}
-                {turn.allergyNotice && (
-                  <p style={{ fontSize: "0.85rem", color: "var(--accent)", marginTop: "0.35rem" }}>
-                    {turn.allergyNotice}
-                  </p>
-                )}
-                {turn.proposal && (
-                  <div style={{ marginTop: "0.5rem", display: "grid", gap: "0.4rem" }}>
-                    <div style={{ fontSize: "0.85rem", color: "var(--muted)" }}>
-                      Proposed: {turn.proposal.summaryLines.join(", ")}
+            {turns.map((turn, idx) => {
+              const proposal = turn.proposal;
+              const isConfirmed = proposal ? confirmedProposalIds.has(proposal.id) : false;
+              const isLatestTurn = idx === latestTurnIndex;
+              const versionMatches =
+                proposal && cart ? cart.version === proposal.baseCartVersion : true;
+              const canConfirm =
+                Boolean(proposal) &&
+                !isConfirmed &&
+                isLatestTurn &&
+                versionMatches &&
+                !allergyHeld &&
+                confirmingProposalId !== proposal?.id;
+
+              return (
+                <div
+                  key={turn.id}
+                  style={{
+                    padding: "0.65rem",
+                    borderRadius: "8px",
+                    background:
+                      turn.role === "user" ? "var(--surface-alt, #f5f0e8)" : "var(--surface, #fff)",
+                    border: "1px solid var(--border)",
+                  }}
+                >
+                  <strong>{turn.role === "user" ? "You" : "Assistant"}:</strong> {turn.text}
+                  {turn.allergyNotice && (
+                    <p style={{ fontSize: "0.85rem", color: "var(--accent)", marginTop: "0.35rem" }}>
+                      {turn.allergyNotice}
+                    </p>
+                  )}
+                  {proposal && (
+                    <div style={{ marginTop: "0.5rem", display: "grid", gap: "0.4rem" }}>
+                      <ul style={{ paddingLeft: "1.1rem", fontSize: "0.88rem", color: "var(--muted)" }}>
+                        {proposal.summaryLines.map((line, i) => (
+                          <li key={i}>{line}</li>
+                        ))}
+                      </ul>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={!canConfirm}
+                        onClick={() => void handleConfirmProposal(proposal)}
+                      >
+                        {isConfirmed
+                          ? "Added to Cart"
+                          : confirmingProposalId === proposal.id
+                            ? "Adding..."
+                            : !isLatestTurn || !versionMatches
+                              ? "Superseded"
+                              : "Confirm & Add to Cart"}
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={() => void handleConfirmProposal(turn.proposal!)}
-                    >
-                      Confirm &amp; Add to Cart
-                    </button>
-                  </div>
-                )}
-                {turn.fallbackToTapMenu && (
-                  <div style={{ marginTop: "0.4rem" }}>
-                    <Link href="/table/menu" className="badge">
-                      Open Tap-to-Order Menu →
-                    </Link>
-                  </div>
-                )}
-              </div>
-            ))}
+                  )}
+                  {turn.fallbackToTapMenu && (
+                    <div style={{ marginTop: "0.4rem" }}>
+                      <Link href="/table/menu" className="badge">
+                        Open Tap-to-Order Menu →
+                      </Link>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
 
-        <div style={{ display: "flex", gap: "0.5rem" }}>
-          <input
-            type="text"
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-            placeholder="Ask about menu or say e.g. 'Add 2 Paneer Tikka'"
-            style={{ padding: "0.45rem", flex: 1 }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") void handleSend();
-            }}
-          />
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={sending || !message.trim()}
-            onClick={() => void handleSend()}
-          >
-            {sending ? "Sending..." : "Send"}
-          </button>
-        </div>
+        {aiChatDisabled ? (
+          <div className="banner" role="alert">
+            AI chat is currently disabled for this restaurant. Please use the{" "}
+            <Link href="/table/menu">Tap-to-Order Menu</Link> or tap <strong>Call Waiter</strong> above.
+          </div>
+        ) : (
+          <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+            <input
+              type="text"
+              value={message}
+              disabled={sending}
+              onChange={(e) => setMessage(e.target.value)}
+              placeholder="Ask about menu or say e.g. 'Add 2 Paneer Tikka'"
+              style={{ padding: "0.45rem", flex: "1 1 200px", minWidth: 0 }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void handleSend();
+              }}
+            />
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={sending || !message.trim()}
+              onClick={() => void handleSend()}
+            >
+              {sending ? "Sending..." : "Send"}
+            </button>
+          </div>
+        )}
       </section>
     </div>
   );

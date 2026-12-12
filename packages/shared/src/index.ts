@@ -77,6 +77,7 @@ export const API_PATHS = {
   ADMIN_REPORTS_PILOT: "/api/admin/reports/pilot",
   AI_CHAT: "/api/ai/chat",
   ADMIN_AUDIT_EVENTS: "/api/admin/audit-events",
+  ADMIN_AI_METRICS: "/api/admin/ai/metrics",
   PRIVACY_NOTICE: "/api/privacy/notice",
   PRIVACY_CONSENT_WITHDRAW: "/api/privacy/consent/withdraw",
   ADMIN_RECOVERY: "/api/admin/recovery",
@@ -93,6 +94,8 @@ export interface OutletDto {
   activeTableCount: number;
   gstRateBps: number;
   gstNotice: string;
+  aiChatEnabled: boolean;
+  timezone: string;
   isActive: boolean;
   updatedAt: string;
 }
@@ -115,6 +118,8 @@ export interface TableDto {
 export interface UpdateOutletRequest {
   name: string;
   gstRateBps?: number;
+  aiChatEnabled?: boolean;
+  timezone?: string;
 }
 
 export interface CreateTableRequest {
@@ -270,6 +275,9 @@ export interface TableSessionDto {
   joinAlertAcknowledgedAt: string | null;
   joinAlertAcknowledgedBy: string | null;
   joinAlertAcknowledgedByName: string | null;
+  allergyHold: boolean;
+  allergyHoldSetAt: string | null;
+  allergyHoldClearedAt: string | null;
   openedAt: string;
   closedAt: string | null;
 }
@@ -349,6 +357,8 @@ export interface TableCartDto {
   tableSessionId: string;
   version: number;
   status: "open" | "submitted";
+  allergyHold: boolean;
+  aiChatEnabled?: boolean;
   items: TableCartItemDto[];
   subtotalPaise: number;
   gstRateBps: number;
@@ -437,6 +447,7 @@ export interface SubmitCartRequest {
 export interface WaiterOrderDto extends OrderDto {
   tableId: string;
   tableNumber: string;
+  sessionAllergyHold: boolean;
   allergyDetails: string | null;
   allergyCheckedBy: string | null;
   allergyCheckedAt: string | null;
@@ -521,6 +532,7 @@ export type RealtimeEventType =
   | "table.moved"
   | "code.replaced"
   | "table.join_locked"
+  | "table.allergy_hold_changed"
   | "cart.updated"
   | "order.submitted"
   | "order.accepted"
@@ -653,10 +665,16 @@ export type AiChatIntent =
   | "out_of_scope"
   | "uncertain";
 
+export interface AiChatHistoryTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
 export interface AiChatRequest {
   message: string;
   language: SupportedLanguage;
   baseCartVersion: number;
+  history?: AiChatHistoryTurn[];
 }
 
 export interface AiChatResponse {
@@ -666,6 +684,48 @@ export interface AiChatResponse {
   proposal: CartProposalDto | null;
   allergyNotice: string | null;
   fallbackToTapMenu: boolean;
+}
+
+export type AiMetricOutcome =
+  | "ok"
+  | "clarify"
+  | "fallback"
+  | "guardrail_block"
+  | "rate_limit"
+  | "timeout"
+  | "error";
+
+export interface AiDailyMetricDto {
+  date: string;
+  requests: number;
+  errors: number;
+  timeouts: number;
+  fallbacks: number;
+  clarifications: number;
+  guardrailBlocks: number;
+  estimatedCostPaise: number;
+}
+
+export interface AiMetricAlertDto {
+  code: "error_timeout_spike" | "daily_cap_warning";
+  message: string;
+}
+
+export interface AdminAiMetricsResponse {
+  windowDays: number;
+  timezone: string;
+  totalRequests: number;
+  errorRate: number;
+  fallbackRate: number;
+  clarificationRate: number;
+  p50LatencyMs: number;
+  p95LatencyMs: number;
+  estimatedCostPaise: number;
+  dailyCap: number;
+  todayCapUsed: number;
+  todayCapRatio: number;
+  alerts: AiMetricAlertDto[];
+  daily: AiDailyMetricDto[];
 }
 
 export interface AuditEventDto {
@@ -737,6 +797,7 @@ export interface KitchenTicketDto {
   state: KitchenTicketState;
   isUpdated: boolean;
   allergyHold: boolean;
+  sessionAllergyHold: boolean;
   allergyDetails: string | null;
   expectedReadyAt: string | null;
   cancelAcknowledgedAt: string | null;

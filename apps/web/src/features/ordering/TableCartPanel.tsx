@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   API_PATHS,
@@ -21,6 +21,8 @@ export function TableCartPanel() {
       : `${Date.now()}-${Math.random().toString(36).slice(2)}`
   );
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [callingWaiter, setCallingWaiter] = useState(false);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
@@ -50,11 +52,52 @@ export function TableCartPanel() {
     actorType: "guest",
     onFetchSnapshot: loadCart,
     onEvent: (event) => {
-      if (event.type === "cart.updated" || event.type === "order.submitted" || event.type === "table.moved") {
+      if (
+        event.type === "cart.updated" ||
+        event.type === "order.submitted" ||
+        event.type === "table.moved" ||
+        event.type === "table.allergy_hold_changed"
+      ) {
         void loadCart();
       }
     },
   });
+
+  useEffect(() => {
+    function handleVisibilityChange() {
+      if (document.visibilityState === "visible") {
+        void loadCart();
+      }
+    }
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
+  }, [loadCart]);
+
+  async function handleCallWaiter() {
+    if (callingWaiter) return;
+    setCallingWaiter(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(API_PATHS.SERVICE_REQUESTS_GUEST, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        credentials: "include",
+        body: JSON.stringify({ requestType: "call_waiter" }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data?.error?.message ?? "Could not notify waiter.");
+        return;
+      }
+      setNotice("Waiter notified! They will be right with you.");
+    } finally {
+      setCallingWaiter(false);
+    }
+  }
 
   async function handleUpdateQty(item: TableCartItemDto, nextQty: number) {
     if (!cart) return;
@@ -151,12 +194,44 @@ export function TableCartPanel() {
   return (
     <div style={{ display: "grid", gap: "1rem" }}>
       <ConnectionStatusBanner state={realtimeState} />
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
         <Link href="/table/menu" className="btn">
           &larr; Back to Menu
         </Link>
-        {cart && <span className="badge">Cart v{cart.version}</span>}
+        <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
+          <button
+            type="button"
+            className="btn"
+            disabled={callingWaiter}
+            onClick={() => void handleCallWaiter()}
+          >
+            {callingWaiter ? "Calling..." : "Call Waiter"}
+          </button>
+          {cart && <span className="badge">Cart v{cart.version}</span>}
+        </div>
       </div>
+
+      {notice && <p className="badge badge-ok">{notice}</p>}
+
+      {cart?.allergyHold && (
+        <div
+          className="banner"
+          role="alert"
+          style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}
+        >
+          <span>
+            <strong>Allergy Check Hold Active:</strong> Order submission is paused until your waiter confirms with the kitchen.
+          </span>
+          <button
+            type="button"
+            className="btn"
+            disabled={callingWaiter}
+            onClick={() => void handleCallWaiter()}
+          >
+            {callingWaiter ? "Calling..." : "Call Waiter"}
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="banner" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
@@ -259,10 +334,14 @@ export function TableCartPanel() {
               <button
                 type="button"
                 className="btn"
-                disabled={submitting}
+                disabled={submitting || Boolean(cart?.allergyHold)}
                 onClick={() => void handleSubmitOrder()}
               >
-                {submitting ? "Submitting..." : "Send Order to Waiter"}
+                {cart?.allergyHold
+                  ? "Paused — Allergy Hold Active"
+                  : submitting
+                    ? "Submitting..."
+                    : "Send Order to Waiter"}
               </button>
             </>
           )}

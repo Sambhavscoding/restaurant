@@ -25,6 +25,8 @@ interface OutletRow {
   restaurant_id: string;
   name: string;
   gst_rate_bps: number;
+  ai_chat_enabled?: boolean;
+  timezone?: string;
   is_active: boolean;
   updated_at: Date;
 }
@@ -58,6 +60,8 @@ function mapOutletRow(row: OutletRow, activeTableCount: number): OutletDto {
     activeTableCount,
     gstRateBps: Number(row.gst_rate_bps ?? 500),
     gstNotice: GST_PROTOTYPE_NOTICE,
+    aiChatEnabled: row.ai_chat_enabled !== false,
+    timezone: row.timezone ?? "Asia/Kolkata",
     isActive: row.is_active,
     updatedAt: new Date(row.updated_at).toISOString(),
   };
@@ -115,9 +119,11 @@ export class SetupService {
 
   private async getSingleOutlet(client: QueryableClient): Promise<OutletRow> {
     const res = await client.query<OutletRow>(
-      `SELECT id, restaurant_id, name, gst_rate_bps, is_active, updated_at
-       FROM outlets
-       ORDER BY created_at ASC
+      `SELECT o.id, o.restaurant_id, o.name, o.gst_rate_bps,
+              r.ai_chat_enabled, r.timezone, o.is_active, o.updated_at
+       FROM outlets o
+       JOIN restaurants r ON r.id = o.restaurant_id
+       ORDER BY o.created_at ASC
        LIMIT 1`
     );
     const row = res.rows[0];
@@ -178,9 +184,30 @@ export class SetupService {
       nextGstRateBps = parsed;
     }
 
+    let nextTimezone: string | undefined;
+    if (input.timezone !== undefined) {
+      const tz = input.timezone.trim();
+      try {
+        Intl.DateTimeFormat(undefined, { timeZone: tz });
+      } catch {
+        throw new SetupServiceError(
+          "INVALID_TIMEZONE",
+          `Invalid IANA timezone "${tz}".`,
+          400
+        );
+      }
+      nextTimezone = tz;
+    }
+
     return withTenantTransaction(this.pool, restaurantId, async (client) => {
       const outletRow = await this.getSingleOutlet(client);
       const gstToSave = nextGstRateBps ?? Number(outletRow.gst_rate_bps ?? 500);
+      const nextAiEnabled =
+        input.aiChatEnabled !== undefined
+          ? Boolean(input.aiChatEnabled)
+          : outletRow.ai_chat_enabled !== false;
+      const tzToSave = nextTimezone ?? outletRow.timezone ?? "Asia/Kolkata";
+
       const updated = await client.query<OutletRow>(
         `UPDATE outlets
          SET name = $2, gst_rate_bps = $3, updated_at = now()
@@ -188,6 +215,27 @@ export class SetupService {
          RETURNING id, restaurant_id, name, gst_rate_bps, is_active, updated_at`,
         [outletRow.id, name, gstToSave]
       );
+
+      if (input.aiChatEnabled !== undefined || nextTimezone !== undefined) {
+        await client.query(
+          `UPDATE restaurants
+           SET ai_chat_enabled = $2, timezone = $3, updated_at = now()
+           WHERE id = $1`,
+          [restaurantId, nextAiEnabled, tzToSave]
+        );
+      }
+
+      if (
+        input.aiChatEnabled !== undefined &&
+        nextAiEnabled !== (outletRow.ai_chat_enabled !== false)
+      ) {
+        await client.query(
+          `INSERT INTO audit_events (restaurant_id, actor_type, actor_id, action, target_type, target_id, reason)
+           VALUES ($1, 'staff', $2, 'restaurant.ai_chat_toggled', 'restaurant', $1, $3)`,
+          [restaurantId, actorStaffId, nextAiEnabled ? "AI chat enabled" : "AI chat disabled"]
+        );
+      }
+
       const activeCount = await this.getActiveTableCount(client, outletRow.id);
 
       await client.query(
@@ -196,7 +244,14 @@ export class SetupService {
         [restaurantId, actorStaffId, outletRow.id]
       );
 
-      return mapOutletRow(updated.rows[0], activeCount);
+      return mapOutletRow(
+        {
+          ...updated.rows[0],
+          ai_chat_enabled: nextAiEnabled,
+          timezone: tzToSave,
+        },
+        activeCount
+      );
     });
   }
 

@@ -34,8 +34,14 @@ import { createPaymentsRouter } from "./modules/payments/payments.routes.js";
 import { LoyaltyService } from "./modules/loyalty/loyalty.service.js";
 import { createLoyaltyRouter } from "./modules/loyalty/loyalty.routes.js";
 import { DummyBenchmarkAiAdapter, type AiOrderingModelAdapter } from "./modules/ai-ordering/ai-adapter.js";
+import { createAiMetricsRouter } from "./modules/ai-ordering/ai-metrics.routes.js";
+import { AiMetricsService } from "./modules/ai-ordering/ai-metrics.service.js";
 import { AiOrderingService } from "./modules/ai-ordering/ai-ordering.service.js";
 import { createAiOrderingRouter } from "./modules/ai-ordering/ai-ordering.routes.js";
+import {
+  SARVAM_WAITER_TOTAL_TIMEOUT_MS,
+  SarvamAiAdapter,
+} from "./modules/ai-ordering/sarvam-adapter.js";
 import { AuditService } from "./modules/audit/audit.service.js";
 import { createAuditRouter } from "./modules/audit/audit.routes.js";
 import { RecoveryService, type RecoveryEventListener } from "./modules/recovery/recovery.service.js";
@@ -178,8 +184,41 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
     );
     app.use(createCartsRouter(deps.pool, cartsService));
 
-    const aiAdapter = deps.aiAdapter ?? new DummyBenchmarkAiAdapter();
-    const aiOrderingService = new AiOrderingService(menuService, cartsService, aiAdapter);
+    const serviceRequestsService = new ServiceRequestsService(
+      deps.pool,
+      deps.serviceRequestEvents
+    );
+    app.use(createServiceRequestsRouter(deps.pool, serviceRequestsService));
+
+    const aiMetricsService = new AiMetricsService(deps.pool, config.aiRestaurantDailyCap, {
+      inputPerMPaise: config.aiPriceInputPerMPaise,
+      cachedPerMPaise: config.aiPriceCachedPerMPaise,
+      outputPerMPaise: config.aiPriceOutputPerMPaise,
+    });
+    app.use(createAiMetricsRouter(deps.pool, aiMetricsService));
+
+    const aiAdapter =
+      deps.aiAdapter ??
+      (config.aiProvider === "sarvam"
+        ? new SarvamAiAdapter({ apiKey: config.sarvamApiKey })
+        : new DummyBenchmarkAiAdapter());
+    const aiOrderingService = new AiOrderingService(
+      menuService,
+      cartsService,
+      aiAdapter,
+      undefined,
+      {
+        pool: deps.pool,
+        serviceRequests: serviceRequestsService,
+        metricsService: aiMetricsService,
+        modelTimeoutMs:
+          config.aiProvider === "sarvam" ? SARVAM_WAITER_TOTAL_TIMEOUT_MS : 2500,
+        sessionRpm: config.aiSessionRpm,
+        sessionMaxMessages: config.aiSessionMaxMessages,
+        restaurantDailyCap: config.aiRestaurantDailyCap,
+        onTableAllergyHoldChanged: deps.tableSessionEvents?.onTableAllergyHoldChanged,
+      }
+    );
     app.use(createAiOrderingRouter(deps.pool, aiOrderingService));
 
     const ordersService = new OrdersService(
@@ -189,12 +228,6 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
       isRecoveryActive
     );
     app.use(createOrdersRouter(deps.pool, ordersService));
-
-    const serviceRequestsService = new ServiceRequestsService(
-      deps.pool,
-      deps.serviceRequestEvents
-    );
-    app.use(createServiceRequestsRouter(deps.pool, serviceRequestsService));
 
     const wsTicketsService = new WsTicketsService(deps.pool);
     app.use(createWsTicketsRouter(deps.pool, wsTicketsService));

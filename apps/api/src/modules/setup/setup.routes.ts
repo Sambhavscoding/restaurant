@@ -53,7 +53,12 @@ export function createSetupRouter(
         const outlet = await setupService.updateOutlet(
           req.staffSession!.restaurantId,
           req.staffSession!.staffId,
-          { name: String(body.name ?? ""), gstRateBps: body.gstRateBps }
+          {
+            name: String(body.name ?? ""),
+            gstRateBps: body.gstRateBps,
+            aiChatEnabled: body.aiChatEnabled,
+            timezone: body.timezone,
+          }
         );
         res.json({ outlet });
       } catch (err) {

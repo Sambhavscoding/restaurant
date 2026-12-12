@@ -48,6 +48,7 @@ interface KitchenTicketJoinedRow {
   table_number: string;
   is_updated: boolean;
   allergy_hold: boolean;
+  session_allergy_hold?: boolean;
   allergy_details: string | null;
   order_status: string;
   expected_ready_at: Date | null;
@@ -105,6 +106,7 @@ function mapKitchenTicket(row: KitchenTicketJoinedRow, items: OrderItemDto[]): K
     state: orderStatusToTicketState(row.order_status),
     isUpdated: row.is_updated,
     allergyHold: row.allergy_hold,
+    sessionAllergyHold: Boolean(row.session_allergy_hold),
     allergyDetails: row.allergy_details,
     expectedReadyAt: row.expected_ready_at ? new Date(row.expected_ready_at).toISOString() : null,
     cancelAcknowledgedAt: row.cancel_acknowledged_at
@@ -159,6 +161,7 @@ export class KitchenService {
          t.table_number,
          o.is_updated,
          o.allergy_hold,
+         ts.allergy_hold AS session_allergy_hold,
          ad.details_text AS allergy_details,
          o.status AS order_status,
          o.expected_ready_at,
@@ -193,6 +196,7 @@ export class KitchenService {
            t.table_number,
            o.is_updated,
            o.allergy_hold,
+           ts.allergy_hold AS session_allergy_hold,
            ad.details_text AS allergy_details,
            o.status AS order_status,
            o.expected_ready_at,
@@ -225,6 +229,18 @@ export class KitchenService {
   ): Promise<KitchenTicketDto> {
     const started = await withTenantTransaction(this.pool, restaurantId, async (client) => {
       const row = await this.lockTicketWithOrder(client, ticketId);
+
+      const sessRes = await client.query<{ allergy_hold: boolean }>(
+        `SELECT allergy_hold FROM table_sessions WHERE id = $1 FOR UPDATE`,
+        [row.table_session_id]
+      );
+      if (sessRes.rows[0]?.allergy_hold) {
+        throw new KitchenServiceError(
+          "ALLERGY_HOLD_ACTIVE",
+          "Table has an active allergy hold. Wait for the waiter to confirm before starting preparation.",
+          409
+        );
+      }
 
       if (row.order_status !== "Accepted") {
         throw new KitchenServiceError(

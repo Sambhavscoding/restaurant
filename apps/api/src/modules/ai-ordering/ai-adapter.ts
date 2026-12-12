@@ -1,4 +1,5 @@
 import type {
+  AiChatHistoryTurn,
   AiChatIntent,
   PublicMenuItemDto,
   SupportedLanguage,
@@ -8,6 +9,7 @@ import { normalizeMenuText } from "../menu/menu-search.js";
 export interface AiModelInput {
   language: SupportedLanguage;
   userMessage: string;
+  history?: AiChatHistoryTurn[];
   /**
    * Only relevant restaurant-scoped public menu items.
    * Never includes phone numbers, consent, payment, or audit records.
@@ -21,12 +23,29 @@ export interface AiModelCandidateItem {
   notes?: string;
 }
 
+export interface AiModelTelemetry {
+  modelName?: string;
+  promptVersion?: string;
+  promptTokens?: number;
+  cachedPromptTokens?: number;
+  completionTokens?: number;
+  outcomeHint?: "fallback" | "guardrail_block" | "timeout" | "error";
+  reasonCode?:
+    | "invalid_output"
+    | "length_truncated"
+    | "reply_guardrail"
+    | "model_error"
+    | "timeout";
+}
+
 export interface AiModelOutput {
   intent: AiChatIntent;
   reply: string;
   candidates: AiModelCandidateItem[];
+  mentionedItemCodes?: string[];
   allergyMentioned: boolean;
   uncertain: boolean;
+  _telemetry?: AiModelTelemetry;
 }
 
 export interface AiOrderingModelAdapter {

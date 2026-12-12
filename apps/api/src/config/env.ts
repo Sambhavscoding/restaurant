@@ -16,6 +16,14 @@ export interface ApiConfig {
   supabaseSslRejectUnauthorized: boolean;
   resendApiKey?: string;
   resendFromEmail: string;
+  aiProvider: "dummy" | "sarvam";
+  sarvamApiKey?: string;
+  aiSessionRpm: number;
+  aiSessionMaxMessages: number;
+  aiRestaurantDailyCap: number;
+  aiPriceInputPerMPaise: number;
+  aiPriceCachedPerMPaise: number;
+  aiPriceOutputPerMPaise: number;
   otpHmacSecret?: string;
   phoneHmacSecret?: string;
   razorpayKeyId?: string;
@@ -77,6 +85,34 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
   const razorpayFlowMode =
     rawFlowMode === "dynamic_upi_qr" ? "dynamic_upi_qr" : "checkout";
 
+  const rawAiProvider = (env.AI_PROVIDER ?? "dummy").trim().toLowerCase();
+  if (rawAiProvider !== "dummy" && rawAiProvider !== "sarvam") {
+    throw new Error(`Unsupported AI_PROVIDER "${rawAiProvider}". Expected "dummy" or "sarvam".`);
+  }
+  const aiProvider: "dummy" | "sarvam" = rawAiProvider;
+
+  const aiSessionRpm = Math.max(1, Number.parseInt(env.AI_SESSION_RPM ?? "10", 10) || 10);
+  const aiSessionMaxMessages = Math.max(
+    1,
+    Number.parseInt(env.AI_SESSION_MAX_MESSAGES ?? "60", 10) || 60
+  );
+  const aiRestaurantDailyCap = Math.max(
+    1,
+    Number.parseInt(env.AI_RESTAURANT_DAILY_CAP ?? "1200", 10) || 1200
+  );
+  const aiPriceInputPerMPaise = Math.max(
+    0,
+    Number.parseFloat(env.AI_PRICE_INPUT_PER_M_PAISE ?? "1000") || 1000
+  );
+  const aiPriceCachedPerMPaise = Math.max(
+    0,
+    Number.parseFloat(env.AI_PRICE_CACHED_PER_M_PAISE ?? "25") || 25
+  );
+  const aiPriceOutputPerMPaise = Math.max(
+    0,
+    Number.parseFloat(env.AI_PRICE_OUTPUT_PER_M_PAISE ?? "2500") || 2500
+  );
+
   return {
     port,
     environment: rawEnv as AppEnvironment,
@@ -89,6 +125,14 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     resendApiKey: env.RESEND_API_KEY?.trim() || undefined,
     resendFromEmail:
       env.RESEND_FROM_EMAIL?.trim() || "Restaurant Prototype <onboarding@resend.dev>",
+    aiProvider,
+    sarvamApiKey: env.SARVAM_API_KEY?.trim() || undefined,
+    aiSessionRpm,
+    aiSessionMaxMessages,
+    aiRestaurantDailyCap,
+    aiPriceInputPerMPaise,
+    aiPriceCachedPerMPaise,
+    aiPriceOutputPerMPaise,
     otpHmacSecret: env.OTP_HMAC_SECRET?.trim() || undefined,
     phoneHmacSecret: env.PHONE_HMAC_SECRET?.trim() || undefined,
     razorpayKeyId,

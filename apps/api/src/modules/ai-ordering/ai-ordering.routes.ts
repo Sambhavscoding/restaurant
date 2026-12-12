@@ -25,6 +25,7 @@ export function createAiOrderingRouter(
             message: String(body.message ?? ""),
             language: body.language ?? "en",
             baseCartVersion: Number(body.baseCartVersion ?? 0),
+            history: Array.isArray(body.history) ? body.history : undefined,
           }
         );
         res.json(response);

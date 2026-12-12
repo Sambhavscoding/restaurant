@@ -63,6 +63,7 @@ interface OrderJoinedRow {
   table_id: string;
   table_number: string;
   assigned_waiter_id: string | null;
+  session_allergy_hold?: boolean;
   allergy_details: string | null;
 }
 
@@ -99,6 +100,7 @@ export class OrdersService {
               o.status, o.allergy_hold, o.allergy_checked_by, o.allergy_checked_at,
               o.cancel_reason, o.subtotal_paise, o.tax_paise, o.total_paise, o.created_at,
               ts.table_id, t.table_number, t.assigned_waiter_id,
+              ts.allergy_hold AS session_allergy_hold,
               ad.details_text AS allergy_details
        FROM orders o
        JOIN table_sessions ts ON ts.restaurant_id = o.restaurant_id AND ts.id = o.table_session_id
@@ -182,6 +184,7 @@ export class OrdersService {
       createdAt: new Date(row.created_at).toISOString(),
       tableId: row.table_id,
       tableNumber: row.table_number,
+      sessionAllergyHold: Boolean(row.session_allergy_hold),
       allergyDetails: row.allergy_details ?? null,
       allergyCheckedBy: row.allergy_checked_by,
       allergyCheckedAt: row.allergy_checked_at
@@ -243,6 +246,7 @@ export class OrdersService {
                 o.status, o.allergy_hold, o.allergy_checked_by, o.allergy_checked_at,
                 o.cancel_reason, o.subtotal_paise, o.tax_paise, o.total_paise, o.created_at,
                 ts.table_id, t.table_number, t.assigned_waiter_id,
+                ts.allergy_hold AS session_allergy_hold,
                 ad.details_text AS allergy_details
          FROM orders o
          JOIN table_sessions ts ON ts.restaurant_id = o.restaurant_id AND ts.id = o.table_session_id
@@ -280,6 +284,17 @@ export class OrdersService {
     }
     const accepted = await withTenantTransaction(this.pool, restaurantId, async (client) => {
       const row = await this.lockOrderForUpdate(client, orderId);
+      const sessRes = await client.query<{ allergy_hold: boolean }>(
+        `SELECT allergy_hold FROM table_sessions WHERE id = $1 FOR UPDATE`,
+        [row.table_session_id]
+      );
+      if (sessRes.rows[0]?.allergy_hold) {
+        throw new OrderServiceError(
+          "ALLERGY_HOLD_ACTIVE",
+          "Clear the table allergy hold before accepting orders for this table.",
+          409
+        );
+      }
       if (row.assigned_waiter_id !== waiterStaffId) {
         throw new OrderServiceError(
           "FORBIDDEN",
@@ -345,6 +360,17 @@ export class OrdersService {
     }
     const accepted = await withTenantTransaction(this.pool, restaurantId, async (client) => {
       const row = await this.lockOrderForUpdate(client, orderId);
+      const sessRes = await client.query<{ allergy_hold: boolean }>(
+        `SELECT allergy_hold FROM table_sessions WHERE id = $1 FOR UPDATE`,
+        [row.table_session_id]
+      );
+      if (sessRes.rows[0]?.allergy_hold) {
+        throw new OrderServiceError(
+          "ALLERGY_HOLD_ACTIVE",
+          "Clear the table allergy hold before accepting orders for this table.",
+          409
+        );
+      }
       if (row.assigned_waiter_id !== waiterStaffId) {
         throw new OrderServiceError(
           "FORBIDDEN",
@@ -721,6 +747,17 @@ export class OrdersService {
     let tableSessionId = "";
     await withTenantTransaction(this.pool, restaurantId, async (client) => {
       const row = await this.lockOrderForUpdate(client, orderId);
+      const sessRes = await client.query<{ allergy_hold: boolean }>(
+        `SELECT allergy_hold FROM table_sessions WHERE id = $1 FOR UPDATE`,
+        [row.table_session_id]
+      );
+      if (sessRes.rows[0]?.allergy_hold) {
+        throw new OrderServiceError(
+          "ALLERGY_HOLD_ACTIVE",
+          "Table has an active allergy hold. Do not serve until the waiter confirms.",
+          409
+        );
+      }
       tableSessionId = row.table_session_id;
       if (row.status === "Cancelled") {
         throw new OrderServiceError("INVALID_ORDER_STATE", "Cancelled order cannot be served.", 409);

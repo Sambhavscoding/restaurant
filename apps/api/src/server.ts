@@ -3,6 +3,7 @@ import { loadApiConfig } from "./config/env.js";
 import { createApp } from "./app.js";
 import { createDbPool } from "./db/pool.js";
 import { MenuService } from "./modules/menu/menu.service.js";
+import { AiMetricsService } from "./modules/ai-ordering/ai-metrics.service.js";
 import { OrdersService } from "./modules/orders/orders.service.js";
 import { ServiceRequestsService } from "./modules/service-requests/service-requests.service.js";
 import { WsTicketsService } from "./modules/ws-tickets/ws-tickets.service.js";
@@ -27,10 +28,20 @@ if (pool) {
   const hooks = realtimeHub?.getAppHooks();
   const serviceRequests = new ServiceRequestsService(pool, hooks?.serviceRequestEvents);
   const orders = new OrdersService(pool, new MenuService(pool), hooks?.orderEvents);
+  const aiMetrics = new AiMetricsService(pool, config.aiRestaurantDailyCap, {
+    inputPerMPaise: config.aiPriceInputPerMPaise,
+    cachedPerMPaise: config.aiPriceCachedPerMPaise,
+    outputPerMPaise: config.aiPriceOutputPerMPaise,
+  });
+  let lastAiCleanupAt = 0;
   const runSweeps = async () => {
     try {
       await serviceRequests.sweepDueEscalations();
       await orders.cleanupExpiredAllergies();
+      if (Date.now() - lastAiCleanupAt >= 3_600_000) {
+        lastAiCleanupAt = Date.now();
+        await aiMetrics.cleanupExpiredMetrics();
+      }
     } catch (err) {
       console.error("[sweep] failed:", err instanceof Error ? err.message : err);
     }

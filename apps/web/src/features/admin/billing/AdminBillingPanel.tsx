@@ -3,6 +3,7 @@
 import { useCallback, useState } from "react";
 import {
   API_PATHS,
+  type AdminAiMetricsResponse,
   type BillDto,
   type DailySalesReportDto,
   type PilotReportDto,
@@ -17,6 +18,7 @@ export function AdminBillingPanel() {
   const [bills, setBills] = useState<BillDto[]>([]);
   const [report, setReport] = useState<DailySalesReportDto | null>(null);
   const [pilotReport, setPilotReport] = useState<PilotReportDto | null>(null);
+  const [aiMetrics, setAiMetrics] = useState<AdminAiMetricsResponse | null>(null);
   const [reportDate, setReportDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -24,13 +26,14 @@ export function AdminBillingPanel() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [billsRes, repRes, pilotRes] = await Promise.all([
+      const [billsRes, repRes, pilotRes, aiRes] = await Promise.all([
         fetch(API_PATHS.BILLING_ADMIN, { credentials: "include", cache: "no-store" }),
         fetch(`${API_PATHS.ADMIN_REPORTS_DAILY}?date=${encodeURIComponent(reportDate)}`, {
           credentials: "include",
           cache: "no-store",
         }),
         fetch(API_PATHS.ADMIN_REPORTS_PILOT, { credentials: "include", cache: "no-store" }),
+        fetch(API_PATHS.ADMIN_AI_METRICS, { credentials: "include", cache: "no-store" }),
       ]);
       if (billsRes.ok) {
         const bData = await billsRes.json();
@@ -43,6 +46,10 @@ export function AdminBillingPanel() {
       if (pilotRes.ok) {
         const pData = await pilotRes.json();
         setPilotReport((pData.report ?? null) as PilotReportDto | null);
+      }
+      if (aiRes.ok) {
+        const aData = await aiRes.json();
+        setAiMetrics(aData as AdminAiMetricsResponse);
       }
     } catch {
       // handled by parent panel if unauthenticated
@@ -183,6 +190,61 @@ export function AdminBillingPanel() {
               {pilotReport.averageRating !== null ? ` (avg ${pilotReport.averageRating}/5)` : ""}
             </span>
           </div>
+        </section>
+      )}
+
+      {aiMetrics && (
+        <section className="card" style={{ display: "grid", gap: "0.75rem" }}>
+          <h2>AI Waiter Observability (Last {aiMetrics.windowDays} Days · {aiMetrics.timezone})</h2>
+          {aiMetrics.alerts.length > 0 && (
+            <div className="banner" role="alert" style={{ display: "grid", gap: "0.25rem" }}>
+              {aiMetrics.alerts.map((al) => (
+                <span key={al.code}>
+                  <strong>Alert:</strong> {al.message}
+                </span>
+              ))}
+            </div>
+          )}
+          <div style={{ display: "flex", gap: "1rem", flexWrap: "wrap", fontSize: "0.9rem" }}>
+            <span>Requests: <strong>{aiMetrics.totalRequests}</strong></span>
+            <span>Error rate: <strong>{(aiMetrics.errorRate * 100).toFixed(1)}%</strong></span>
+            <span>Fallback rate: <strong>{(aiMetrics.fallbackRate * 100).toFixed(1)}%</strong></span>
+            <span>Clarify rate: <strong>{(aiMetrics.clarificationRate * 100).toFixed(1)}%</strong></span>
+            <span>p50 / p95: <strong>{aiMetrics.p50LatencyMs}ms / {aiMetrics.p95LatencyMs}ms</strong></span>
+            <span>Est. Cost: <strong>{formatInr(aiMetrics.estimatedCostPaise)}</strong></span>
+            <span>
+              Today&apos;s Cap: <strong>{aiMetrics.todayCapUsed}/{aiMetrics.dailyCap}</strong> (
+              {(aiMetrics.todayCapRatio * 100).toFixed(0)}%)
+            </span>
+          </div>
+          {aiMetrics.daily.length > 0 && (
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem" }}>
+                <thead>
+                  <tr style={{ textAlign: "left", borderBottom: "1px solid var(--border)" }}>
+                    <th style={{ padding: "0.35rem" }}>Date</th>
+                    <th style={{ padding: "0.35rem" }}>Req</th>
+                    <th style={{ padding: "0.35rem" }}>Err+TO</th>
+                    <th style={{ padding: "0.35rem" }}>Fallback</th>
+                    <th style={{ padding: "0.35rem" }}>Clarify</th>
+                    <th style={{ padding: "0.35rem" }}>Est. Cost</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {aiMetrics.daily.map((d) => (
+                    <tr key={d.date} style={{ borderBottom: "1px solid var(--border)" }}>
+                      <td style={{ padding: "0.35rem" }}>{d.date}</td>
+                      <td style={{ padding: "0.35rem" }}>{d.requests}</td>
+                      <td style={{ padding: "0.35rem" }}>{d.errors + d.timeouts}</td>
+                      <td style={{ padding: "0.35rem" }}>{d.fallbacks + d.guardrailBlocks}</td>
+                      <td style={{ padding: "0.35rem" }}>{d.clarifications}</td>
+                      <td style={{ padding: "0.35rem" }}>{formatInr(d.estimatedCostPaise)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </section>
       )}
 

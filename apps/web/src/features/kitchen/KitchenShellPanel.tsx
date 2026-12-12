@@ -65,6 +65,16 @@ export function KitchenShellPanel() {
     },
   });
 
+  useEffect(() => {
+    function handleVisibilityChange() {
+      if (document.visibilityState === "visible") {
+        void loadSnapshot();
+      }
+    }
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
+  }, [loadSnapshot]);
+
   async function postTicketAction(ticketId: string, action: "start" | "ready" | "acknowledge-cancel") {
     setBusyId(ticketId);
     setError(null);
@@ -143,8 +153,8 @@ export function KitchenShellPanel() {
                         {ticket.state.toUpperCase()}
                       </span>
                       {ticket.isUpdated && <span className="badge">UPDATED</span>}
-                      {ticket.allergyHold && (
-                        <span className="badge badge-warn">ALLERGY WARNING</span>
+                      {(ticket.allergyHold || ticket.sessionAllergyHold) && (
+                        <span className="badge badge-warn">ALLERGY HOLD</span>
                       )}
                       {countdown && (
                         <span className={`badge ${countdown.overdue ? "badge-warn" : "badge-ok"}`}>
@@ -153,6 +163,25 @@ export function KitchenShellPanel() {
                       )}
                     </div>
                   </div>
+
+                  {ticket.sessionAllergyHold && (
+                    <p
+                      role="alert"
+                      style={{
+                        marginTop: "0.5rem",
+                        padding: "0.45rem 0.6rem",
+                        borderRadius: "6px",
+                        background: "var(--warn-soft, #ffdad6)",
+                        color: "var(--warn, #ba1a1a)",
+                        fontSize: "0.85rem",
+                        fontWeight: 700,
+                      }}
+                    >
+                      {ticket.state === "preparing" || ticket.state === "ready"
+                        ? "TABLE ALLERGY HOLD — Do not serve until the waiter confirms."
+                        : "TABLE ALLERGY HOLD — Wait for waiter to check with guest and clear hold."}
+                    </p>
+                  )}
 
                   {ticket.allergyHold && (
                     <p
@@ -195,10 +224,10 @@ export function KitchenShellPanel() {
                       <button
                         type="button"
                         className="btn btn-primary"
-                        disabled={busyId === ticket.id}
+                        disabled={busyId === ticket.id || ticket.sessionAllergyHold}
                         onClick={() => void postTicketAction(ticket.id, "start")}
                       >
-                        Start Preparing
+                        {ticket.sessionAllergyHold ? "Held (Allergy Check)" : "Start Preparing"}
                       </button>
                     )}
                     {ticket.state === "preparing" && (

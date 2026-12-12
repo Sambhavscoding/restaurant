@@ -13,7 +13,9 @@
     "test:integration": "node --test --test-concurrency=1 \"dist/integration/*.integration.js\" dist/policies/rls-check.test.js",
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed": "tsx src/db/seed-prototype.ts",
-    "auth:bootstrap-admin": "tsx src/auth/bootstrap-admin.ts"
+    "auth:bootstrap-admin": "tsx src/auth/bootstrap-admin.ts",
+    "sarvam:smoke": "tsx src/modules/ai-ordering/sarvam-smoke.ts",
+    "sarvam:eval": "tsx src/modules/ai-ordering/sarvam-eval.ts"
   },
   "dependencies": {
     "@restaurant/shared": "*",

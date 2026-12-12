@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   API_PATHS,
@@ -58,6 +58,45 @@ export function WaiterOrdersPanel() {
     },
   });
 
+  useEffect(() => {
+    function handleVisibilityChange() {
+      if (document.visibilityState === "visible") {
+        void loadData(true);
+      }
+    }
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
+  }, [loadData]);
+
+  async function updateOrderItemQty(orderId: string, itemId: string, nextQty: number) {
+    setError(null);
+    setNotice(null);
+    const url = `${API_PATHS.ORDERS_GUEST}/${orderId}/items/${itemId}`;
+    const res =
+      nextQty <= 0
+        ? await fetch(url, {
+            method: "DELETE",
+            headers: { "X-Requested-With": "fetch" },
+            credentials: "include",
+          })
+        : await fetch(url, {
+            method: "PATCH",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Requested-With": "fetch",
+            },
+            credentials: "include",
+            body: JSON.stringify({ quantity: nextQty }),
+          });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setError(data?.error?.message ?? "Failed to update order item");
+      return;
+    }
+    setNotice("Order updated.");
+    await loadData(true);
+  }
+
   async function postAction(url: string, msg: string) {
     setError(null);
     setNotice(null);
@@ -86,6 +125,30 @@ export function WaiterOrdersPanel() {
 
       {error && <p className="badge badge-warn">{error}</p>}
       {notice && <p className="badge badge-ok">{notice}</p>}
+
+      {orders.some(
+        (o) =>
+          o.sessionAllergyHold &&
+          (o.status === "Accepted" || o.status === "Preparing" || o.status === "Ready")
+      ) && (
+        <div className="banner" role="alert" style={{ display: "grid", gap: "0.35rem" }}>
+          <strong>URGENT ALLERGY ALERT — Accepted / Preparing Order on Held Table</strong>
+          {orders
+            .filter(
+              (o) =>
+                o.sessionAllergyHold &&
+                (o.status === "Accepted" || o.status === "Preparing" || o.status === "Ready")
+            )
+            .map((o) => (
+              <span key={o.id}>
+                Table {o.tableNumber} (Order #{o.id.slice(0, 8)}, {o.status}):{" "}
+                {o.status === "Preparing" || o.status === "Ready"
+                  ? "Do not serve until the waiter confirms."
+                  : "Check with guest & kitchen and update order before preparation."}
+              </span>
+            ))}
+        </div>
+      )}
 
       {requests.length > 0 && (
         <div className="card" style={{ display: "grid", gap: "0.6rem" }}>
@@ -175,12 +238,19 @@ export function WaiterOrdersPanel() {
                     >
                       {order.status}
                     </span>
+                    {(order.sessionAllergyHold || order.allergyHold) && (
+                      <>
+                        {" "}
+                        <span className="badge badge-warn">Allergy Hold</span>
+                      </>
+                    )}
                   </div>
-                  <div style={{ display: "flex", gap: "0.4rem" }}>
+                  <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
                     {order.status === "Sent" && (
                       <button
                         type="button"
                         className="btn"
+                        disabled={order.sessionAllergyHold}
                         onClick={() =>
                           void postAction(
                             `${API_PATHS.ORDERS_GUEST}/${order.id}/accept`,
@@ -188,13 +258,16 @@ export function WaiterOrdersPanel() {
                           )
                         }
                       >
-                        Accept &amp; Send to Kitchen
+                        {order.sessionAllergyHold
+                          ? "Accept Disabled (Allergy Hold)"
+                          : "Accept & Send to Kitchen"}
                       </button>
                     )}
                     {order.status === "Allergy check pending" && (
                       <button
                         type="button"
                         className="btn"
+                        disabled={order.sessionAllergyHold}
                         onClick={() =>
                           void postAction(
                             `${API_PATHS.ORDERS_GUEST}/${order.id}/allergy-check`,
@@ -202,11 +275,20 @@ export function WaiterOrdersPanel() {
                           )
                         }
                       >
-                        Confirm Kitchen/Guest Allergy Check &amp; Accept
+                        {order.sessionAllergyHold
+                          ? "Accept Disabled (Allergy Hold)"
+                          : "Confirm Kitchen/Guest Allergy Check & Accept"}
                       </button>
                     )}
                   </div>
                 </div>
+
+                {order.sessionAllergyHold &&
+                  (order.status === "Preparing" || order.status === "Ready") && (
+                    <p className="badge badge-warn" role="alert">
+                      Do not serve until the waiter confirms.
+                    </p>
+                  )}
 
                 {order.allergyDetails && (
                   <p className="badge badge-warn">
@@ -214,13 +296,62 @@ export function WaiterOrdersPanel() {
                   </p>
                 )}
 
-                <ul style={{ paddingLeft: "1.1rem", fontSize: "0.9rem" }}>
-                  {order.items.map((item) => (
-                    <li key={item.id}>
-                      {item.quantity}x {item.itemNameSnapshot}
-                      {item.notes ? ` (${item.notes})` : ""}
-                    </li>
-                  ))}
+                <ul style={{ listStyle: "none", display: "grid", gap: "0.35rem", fontSize: "0.9rem" }}>
+                  {order.items.map((item) => {
+                    const editable =
+                      order.status === "Sent" ||
+                      order.status === "Allergy check pending" ||
+                      order.status === "Accepted";
+                    return (
+                      <li
+                        key={item.id}
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: "0.5rem",
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <span>
+                          {item.quantity}x {item.itemNameSnapshot}
+                          {item.notes ? ` (${item.notes})` : ""}
+                        </span>
+                        {editable && (
+                          <span style={{ display: "flex", gap: "0.3rem" }}>
+                            <button
+                              type="button"
+                              className="btn"
+                              aria-label={`Decrease ${item.itemNameSnapshot}`}
+                              onClick={() =>
+                                void updateOrderItemQty(order.id, item.id, item.quantity - 1)
+                              }
+                            >
+                              -
+                            </button>
+                            <button
+                              type="button"
+                              className="btn"
+                              aria-label={`Increase ${item.itemNameSnapshot}`}
+                              onClick={() =>
+                                void updateOrderItemQty(order.id, item.id, item.quantity + 1)
+                              }
+                            >
+                              +
+                            </button>
+                            <button
+                              type="button"
+                              className="btn"
+                              aria-label={`Remove ${item.itemNameSnapshot}`}
+                              onClick={() => void updateOrderItemQty(order.id, item.id, 0)}
+                            >
+                              Remove
+                            </button>
+                          </span>
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               </li>
             ))}

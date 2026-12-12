@@ -46,6 +46,12 @@ export interface TableSessionEventListener {
     tableSessionId: string;
     tableId: string;
   }) => void | Promise<void>;
+  onTableAllergyHoldChanged?: (event: {
+    restaurantId: string;
+    tableSessionId: string;
+    tableId: string;
+    allergyHold: boolean;
+  }) => void | Promise<void>;
   onCodeReplaced?: (event: {
     restaurantId: string;
     tableSessionId: string;
@@ -83,6 +89,9 @@ interface TableSessionRow {
   join_alert_acknowledged_at: Date | null;
   join_alert_acknowledged_by: string | null;
   join_alert_acknowledged_by_name?: string | null;
+  allergy_hold?: boolean;
+  allergy_hold_set_at?: Date | null;
+  allergy_hold_cleared_at?: Date | null;
   opened_at: Date;
   closed_at: Date | null;
 }
@@ -127,6 +136,13 @@ function mapSessionRow(row: TableSessionRow): TableSessionDto {
       : null,
     joinAlertAcknowledgedBy: row.join_alert_acknowledged_by,
     joinAlertAcknowledgedByName: row.join_alert_acknowledged_by_name ?? null,
+    allergyHold: Boolean(row.allergy_hold),
+    allergyHoldSetAt: row.allergy_hold_set_at
+      ? new Date(row.allergy_hold_set_at).toISOString()
+      : null,
+    allergyHoldClearedAt: row.allergy_hold_cleared_at
+      ? new Date(row.allergy_hold_cleared_at).toISOString()
+      : null,
     openedAt: new Date(row.opened_at).toISOString(),
     closedAt: row.closed_at ? new Date(row.closed_at).toISOString() : null,
   };
@@ -211,6 +227,7 @@ export class TableSessionsService {
                 ts.control_claim_expires_at, ts.join_locked_at,
                 ts.join_alert_acknowledged_at, ts.join_alert_acknowledged_by,
                 ack.display_name AS join_alert_acknowledged_by_name,
+                ts.allergy_hold, ts.allergy_hold_set_at, ts.allergy_hold_cleared_at,
                 ts.opened_at, ts.closed_at
          FROM table_sessions ts
          LEFT JOIN staff_memberships ack
@@ -805,5 +822,62 @@ export class TableSessionsService {
 
       return mapSessionRow(updated.rows[0]);
     });
+  }
+
+  async clearAllergyHold(
+    restaurantId: string,
+    actorStaffId: string,
+    tableId: string
+  ): Promise<TableSessionDto> {
+    const cleared = await withTenantTransaction(this.pool, restaurantId, async (client) => {
+      const sessionRes = await client.query<{ id: string }>(
+        `SELECT id FROM table_sessions
+         WHERE table_id = $1 AND status = 'active'
+         FOR UPDATE`,
+        [tableId]
+      );
+      const session = sessionRes.rows[0];
+      if (!session) {
+        throw new TableSessionError(
+          "SESSION_NOT_FOUND",
+          "No active session found for this table.",
+          404
+        );
+      }
+
+      const updated = await client.query<TableSessionRow>(
+        `UPDATE table_sessions
+         SET allergy_hold = false,
+             allergy_hold_cleared_at = now(),
+             allergy_hold_cleared_by = $2
+         WHERE id = $1
+         RETURNING id, restaurant_id, table_id, join_code, status,
+                   primary_diner_id, controller_token_hash, controller_revoked_at,
+                   control_claim_expires_at, join_locked_at,
+                   join_alert_acknowledged_at, join_alert_acknowledged_by,
+                   allergy_hold, allergy_hold_set_at, allergy_hold_cleared_at,
+                   opened_at, closed_at`,
+        [session.id, actorStaffId]
+      );
+
+      await client.query(
+        `INSERT INTO audit_events (restaurant_id, actor_type, actor_id, action, target_type, target_id)
+         VALUES ($1, 'staff', $2, 'table_session.allergy_hold_cleared', 'table_session', $3)`,
+        [restaurantId, actorStaffId, session.id]
+      );
+
+      return mapSessionRow(updated.rows[0]);
+    });
+
+    if (this.events.onTableAllergyHoldChanged) {
+      await this.events.onTableAllergyHoldChanged({
+        restaurantId,
+        tableSessionId: cleared.id,
+        tableId,
+        allergyHold: false,
+      });
+    }
+
+    return cleared;
   }
 }

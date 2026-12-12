@@ -12,6 +12,8 @@ export function AdminTablesPanel() {
   const [outlet, setOutlet] = useState<OutletDto | null>(null);
   const [outletName, setOutletName] = useState("");
   const [gstRateBps, setGstRateBps] = useState("500");
+  const [aiChatEnabled, setAiChatEnabled] = useState(true);
+  const [timezone, setTimezone] = useState("Asia/Kolkata");
   const [tables, setTables] = useState<TableDto[]>([]);
   const [waiters, setWaiters] = useState<StaffMemberDto[]>([]);
   const [tableNumber, setTableNumber] = useState("");
@@ -35,6 +37,8 @@ export function AdminTablesPanel() {
       setOutlet(outletData.outlet as OutletDto);
       setOutletName((outletData.outlet as OutletDto).name);
       setGstRateBps(String((outletData.outlet as OutletDto).gstRateBps ?? 500));
+      setAiChatEnabled((outletData.outlet as OutletDto).aiChatEnabled !== false);
+      setTimezone((outletData.outlet as OutletDto).timezone ?? "Asia/Kolkata");
       setTables(outletData.tables as TableDto[]);
 
       if (staffRes.ok) {
@@ -67,7 +71,12 @@ export function AdminTablesPanel() {
           "X-Requested-With": "fetch",
         },
         credentials: "include",
-        body: JSON.stringify({ name: outletName, gstRateBps: Number(gstRateBps) }),
+        body: JSON.stringify({
+          name: outletName,
+          gstRateBps: Number(gstRateBps),
+          aiChatEnabled,
+          timezone,
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error?.message ?? "Failed to update outlet");
@@ -200,6 +209,24 @@ export function AdminTablesPanel() {
               <span style={{ color: "var(--muted)" }}>
                 ({(Number(gstRateBps) / 100).toFixed(1)}% — {outlet.gstNotice})
               </span>
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: "0.35rem", fontSize: "0.85rem" }}>
+              <input
+                type="checkbox"
+                checked={aiChatEnabled}
+                onChange={(e) => setAiChatEnabled(e.target.checked)}
+              />
+              <span>AI Waiter Chat Enabled</span>
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: "0.35rem", fontSize: "0.85rem" }}>
+              <span>Timezone:</span>
+              <input
+                type="text"
+                value={timezone}
+                onChange={(e) => setTimezone(e.target.value)}
+                placeholder="Asia/Kolkata"
+                style={{ padding: "0.45rem", width: "140px" }}
+              />
             </label>
             <span className="badge badge-ok">
               Active Tables: {outlet.activeTableCount}

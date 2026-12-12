@@ -220,5 +220,24 @@ export function createTablesRouter(
     }
   );
 
+  router.post(
+    `${API_PATHS.WAITER_TABLES}/:tableId/clear-allergy-hold`,
+    auth,
+    waiterOrAdmin,
+    assignedOrAdmin,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const session = await tableSessionsService.clearAllergyHold(
+          req.staffSession!.restaurantId,
+          req.staffSession!.staffId,
+          String(req.params.tableId ?? "")
+        );
+        res.json({ session });
+      } catch (err) {
+        handleTableError(err, res, next);
+      }
+    }
+  );
+
   return router;
 }

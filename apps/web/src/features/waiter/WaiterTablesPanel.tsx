@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { API_PATHS, type WaiterTableSummaryDto } from "@restaurant/shared";
 import { ConnectionStatusBanner } from "@/components/ConnectionStatusBanner";
 import { useRealtime } from "@/lib/realtime/useRealtime";
@@ -52,6 +52,16 @@ export function WaiterTablesPanel() {
       void loadTables(true);
     },
   });
+
+  useEffect(() => {
+    function handleVisibilityChange() {
+      if (document.visibilityState === "visible") {
+        void loadTables(true);
+      }
+    }
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
+  }, [loadTables]);
 
   async function postAction(
     url: string,
@@ -167,6 +177,12 @@ export function WaiterTablesPanel() {
                                 ? "Waiting for new controller"
                                 : "No controller"}
                           </span>
+                          {activeSession.allergyHold && (
+                            <>
+                              {" "}
+                              <span className="badge badge-warn">Allergy Hold</span>
+                            </>
+                          )}
                         </>
                       )}
                     </div>
@@ -206,6 +222,27 @@ export function WaiterTablesPanel() {
 
                       {activeSession && (
                         <>
+                          {activeSession.allergyHold && (
+                            <button
+                              type="button"
+                              className="btn"
+                              onClick={() => {
+                                if (
+                                  window.confirm(
+                                    "Checked with the kitchen and updated the order?"
+                                  )
+                                ) {
+                                  void postAction(
+                                    `${API_PATHS.WAITER_TABLES}/${table.id}/clear-allergy-hold`,
+                                    undefined,
+                                    () => `Allergy hold cleared for Table ${table.tableNumber}.`
+                                  );
+                                }
+                              }}
+                            >
+                              Clear Allergy Hold
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="btn"

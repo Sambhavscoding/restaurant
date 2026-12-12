@@ -446,6 +446,18 @@ export class RealtimeHub {
             (c) => c.actorType === "staff"
           );
         },
+        onTableAllergyHoldChanged: (event) => {
+          this.broadcast(
+            {
+              type: "table.allergy_hold_changed",
+              restaurantId: event.restaurantId,
+              tableSessionId: event.tableSessionId,
+              tableId: event.tableId,
+              payload: { allergyHold: event.allergyHold },
+            },
+            (c) => this.isStaffOrMatchingGuest(c, event.tableSessionId)
+          );
+        },
         onTableMoved: (event) => {
           for (const client of this.clients) {
             if (

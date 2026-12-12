@@ -146,7 +146,18 @@ export class CartsService {
     tableSessionId: string,
     cart: CartRow | null
   ): Promise<TableCartDto> {
-    const gstRateBps = await this.getOutletGstRateBps(client);
+    const [gstRateBps, holdRes] = await Promise.all([
+      this.getOutletGstRateBps(client),
+      client.query<{ allergy_hold: boolean; ai_chat_enabled?: boolean }>(
+        `SELECT ts.allergy_hold, r.ai_chat_enabled
+         FROM table_sessions ts
+         JOIN restaurants r ON r.id = ts.restaurant_id
+         WHERE ts.id = $1`,
+        [tableSessionId]
+      ),
+    ]);
+    const allergyHold = Boolean(holdRes.rows[0]?.allergy_hold);
+    const aiChatEnabled = holdRes.rows[0]?.ai_chat_enabled !== false;
     if (!cart) {
       return {
         id: null,
@@ -154,6 +165,8 @@ export class CartsService {
         tableSessionId,
         version: 0,
         status: "open",
+        allergyHold,
+        aiChatEnabled,
         items: [],
         subtotalPaise: 0,
         gstRateBps,
@@ -199,6 +212,8 @@ export class CartsService {
       tableSessionId,
       version: cart.version,
       status: cart.status,
+      allergyHold,
+      aiChatEnabled,
       items,
       subtotalPaise,
       gstRateBps,
@@ -501,6 +516,23 @@ export class CartsService {
     return updated;
   }
 
+  private async assertSessionNotAllergyHeld(
+    client: QueryableClient,
+    tableSessionId: string
+  ): Promise<void> {
+    const res = await client.query<{ allergy_hold: boolean }>(
+      `SELECT allergy_hold FROM table_sessions WHERE id = $1 FOR UPDATE`,
+      [tableSessionId]
+    );
+    if (res.rows[0]?.allergy_hold) {
+      throw new CartServiceError(
+        "ALLERGY_HOLD_ACTIVE",
+        "Your table is on an allergy check hold. Please wait for your waiter to confirm with the kitchen.",
+        409
+      );
+    }
+  }
+
   async createProposal(
     restaurantId: string,
     tableSessionId: string,
@@ -516,6 +548,7 @@ export class CartsService {
 
     const expiresAt = new Date(Date.now() + PROPOSAL_TTL_MINUTES * 60 * 1000);
     return withTenantTransaction(this.pool, restaurantId, async (client) => {
+      await this.assertSessionNotAllergyHeld(client, tableSessionId);
       const ins = await client.query<ProposalRow>(
         `INSERT INTO cart_proposals (restaurant_id, table_session_id, base_cart_version, operations, expires_at)
          VALUES ($1, $2, $3, $4::jsonb, $5)
@@ -529,10 +562,25 @@ export class CartsService {
         ]
       );
       const row = ins.rows[0];
+      const itemIds = row.operations.map((op) => op.menuItemId).filter(Boolean);
+      const itemMetaById = new Map<string, { name_en: string; price_paise: number }>();
+      if (itemIds.length > 0) {
+        const metaRes = await client.query<{ id: string; name_en: string; price_paise: number }>(
+          `SELECT id, name_en, price_paise FROM menu_items WHERE id = ANY($1::uuid[])`,
+          [itemIds]
+        );
+        for (const m of metaRes.rows) {
+          itemMetaById.set(m.id, { name_en: m.name_en, price_paise: m.price_paise });
+        }
+      }
       const summaryLines = row.operations.map((op) => {
-        if (op.op === "add") return `Add ${op.quantity ?? 1}x item ${op.menuItemId}`;
-        if (op.op === "update") return `Update item ${op.menuItemId} to qty ${op.quantity ?? 1}`;
-        return `Remove item ${op.menuItemId}`;
+        const meta = itemMetaById.get(op.menuItemId);
+        const label = meta ? meta.name_en : `item ${op.menuItemId}`;
+        const qty = op.quantity ?? 1;
+        const priceSuffix = meta ? ` (₹${Math.round((meta.price_paise * qty) / 100)})` : "";
+        if (op.op === "add") return `${qty}x ${label}${priceSuffix}`;
+        if (op.op === "update") return `Update ${label} to ${qty}x${priceSuffix}`;
+        return `Remove ${label}`;
       });
       return {
         id: row.id,
@@ -552,6 +600,7 @@ export class CartsService {
     input: ApplyCartProposalRequest
   ): Promise<TableCartDto> {
     const updated = await withTenantTransaction(this.pool, restaurantId, async (client) => {
+      await this.assertSessionNotAllergyHeld(client, tableSessionId);
       const propRes = await client.query<ProposalRow>(
         `SELECT id, restaurant_id, table_session_id, base_cart_version, operations,
                 expires_at, applied_at, applied_cart_version
@@ -714,7 +763,10 @@ export class CartsService {
         return this.mapOrderDto(existing, itemsRes.rows);
       }
 
-      // 2. Lock open cart and check expectedVersion
+      // 2. Lock table_sessions row to block order submission during allergy hold
+      await this.assertSessionNotAllergyHeld(client, tableSessionId);
+
+      // 3. Lock open cart and check expectedVersion
       const cart = await this.lockOpenCart(client, tableSessionId);
       if (!cart) {
         const empty = await this.loadCartDto(client, restaurantId, tableSessionId, null);
