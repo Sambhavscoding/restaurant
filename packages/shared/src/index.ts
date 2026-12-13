@@ -42,6 +42,7 @@ export const API_PATHS = {
   ADMIN_TABLES: "/api/admin/tables",
   ADMIN_MENU_CATEGORIES: "/api/admin/menu/categories",
   ADMIN_MENU_ITEMS: "/api/admin/menu/items",
+  ADMIN_MENU_IMPORTS: "/api/admin/menu/imports",
   KITCHEN_MENU_ITEMS: "/api/kitchen/menu/items",
   MENU_ITEMS_AVAILABILITY: "/api/menu/items",
   MENU_PUBLIC: "/api/menu",
@@ -153,6 +154,7 @@ export interface MenuItemDto {
   descriptionEn: string | null;
   descriptionHi: string | null;
   descriptionBn: string | null;
+  descriptionIsAi?: boolean;
   pricePaise: number;
   prepMinutes: number;
   dietaryTag: DietaryTag;
@@ -178,6 +180,7 @@ export interface PublicMenuItemDto {
   descriptionEn: string | null;
   descriptionHi: string | null;
   descriptionBn: string | null;
+  descriptionIsAi?: boolean;
   pricePaise: number;
   prepMinutes: number;
   dietaryTag: DietaryTag;
@@ -221,6 +224,7 @@ export interface CreateMenuItemRequest {
   descriptionEn?: string | null;
   descriptionHi?: string | null;
   descriptionBn?: string | null;
+  descriptionIsAi?: boolean;
   pricePaise: number;
   prepMinutes?: number;
   dietaryTag?: DietaryTag;
@@ -237,6 +241,7 @@ export interface UpdateMenuItemRequest {
   descriptionEn?: string | null;
   descriptionHi?: string | null;
   descriptionBn?: string | null;
+  descriptionIsAi?: boolean;
   pricePaise?: number;
   prepMinutes?: number;
   dietaryTag?: DietaryTag;
@@ -891,4 +896,143 @@ export interface ApiErrorResponse {
     message: string;
     requestId?: string;
   };
+}
+
+export type MenuImportJobStatus =
+  | "queued"
+  | "parsing"
+  | "structuring"
+  | "ready_for_review"
+  | "published"
+  | "failed";
+
+export interface MenuImportFailedPage {
+  pageNumber: number;
+  reason: string;
+}
+
+export interface MenuImportBatchError {
+  batchIndex: number;
+  label: string;
+  message: string;
+}
+
+export interface MenuImportDraftItem {
+  draftId: string;
+  categoryName: string;
+  nameEn: string;
+  nameHi: string | null;
+  nameBn: string | null;
+  priceRupees: number | null;
+  prepMinutes: number | null;
+  dietaryTag: DietaryTag | null;
+  descriptionEn: string | null;
+  descriptionHi: string | null;
+  descriptionBn: string | null;
+  descriptionIsAi: boolean;
+  allergenTags: string[];
+  searchAliases: string[];
+  sourceLine: string;
+  batchIndex: number;
+}
+
+export interface MenuImportPublishSummary {
+  createdCount: number;
+  updatedCount: number;
+  unchangedCount: number;
+  categoriesCreatedCount: number;
+}
+
+export interface MenuImportJobDto {
+  id: string;
+  restaurantId: string;
+  createdByStaffId: string | null;
+  status: MenuImportJobStatus;
+  sourceFilename: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  pageCount: number;
+  pagesUsed: number;
+  tokensUsed: number;
+  parseStatus: "completed" | "partially_completed" | "failed" | "rejected" | null;
+  failedPages: MenuImportFailedPage[];
+  hasParsedMarkdown: boolean;
+  parsedDishCount: number;
+  missingSourceLines: string[];
+  batchesTotal: number;
+  batchesFailed: number;
+  batchErrors: MenuImportBatchError[];
+  extractedItems: MenuImportDraftItem[];
+  publishedSummary: MenuImportPublishSummary | null;
+  errorMessage: string | null;
+  heartbeatAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  publishedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublishMenuImportItemInput {
+  draftId: string;
+  categoryName: string;
+  nameEn: string;
+  nameHi?: string | null;
+  nameBn?: string | null;
+  priceRupees: number;
+  prepMinutes?: number | null;
+  dietaryTag: DietaryTag;
+  descriptionEn?: string | null;
+  descriptionHi?: string | null;
+  descriptionBn?: string | null;
+  descriptionIsAi?: boolean;
+  allergenTags?: string[];
+  searchAliases?: string[];
+  dietaryConfirmed: boolean;
+  allowNonVegNameOverride?: boolean;
+  targetItemId?: string;
+}
+
+export interface PublishMenuImportRequest {
+  items: PublishMenuImportItemInput[];
+  acceptPartialImport?: boolean;
+}
+
+export interface PublishMenuImportResponse {
+  job: MenuImportJobDto;
+  summary: MenuImportPublishSummary;
+}
+
+const NON_VEG_NAME_WORDS_RE =
+  /\b(chicken|mutton|lamb|goat|fish|prawn|prawns|shrimp|crab|lobster|egg|eggs|omelette|bhurji|keema|meat|beef|pork|bacon|ham|duck|turkey|katla|rohu|rui|hilsa|ilish|illish|bhetki|pomfret|pompfret|pabda|chingri|mangsho|murgi|mach|macher|tuna|salmon|sausage|salami|pepperoni)\b/i;
+
+export function hasLikelyNonVegName(nameEn: string, categoryName?: string): boolean {
+  if (NON_VEG_NAME_WORDS_RE.test(nameEn)) {
+    return true;
+  }
+  if (categoryName && NON_VEG_NAME_WORDS_RE.test(categoryName)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Normalizes a category or dish name for tolerant matching:
+ * lowercase, strips punctuation, and collapses whitespace.
+ */
+export function normalizeMenuMatchKey(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[.,'"’():&/\-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Strips single piece-count suffixes like "(1pc)", "(2pcs)", "(4pcs)"
+ * for fuzzy/possible-match suggestions while keeping real size variants
+ * like "(Half)", "(Full)", "(Small)", "(Large)" distinct.
+ */
+export function stripPieceCountSuffix(name: string): string {
+  return name.replace(/\s*\(\s*\d+\s*pcs?\s*\)\s*$/i, "").trim();
 }

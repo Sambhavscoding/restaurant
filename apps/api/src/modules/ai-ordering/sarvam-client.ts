@@ -62,6 +62,8 @@ export interface SarvamJsonSchemaFormat {
 export type SarvamResponseFormat = { type: "json_object" } | SarvamJsonSchemaFormat;
 
 export interface SarvamChatCompletionInput {
+  model?: string;
+  reasoningEffort?: "low" | "medium" | "high" | null;
   messages: SarvamChatMessage[];
   tools?: SarvamToolDefinition[];
   toolChoice?: SarvamToolChoice;
@@ -210,17 +212,17 @@ function parseSarvamResponse(
         ? null
         : null;
 
+  const finishReason =
+    typeof firstChoice.finish_reason === "string" ? firstChoice.finish_reason : null;
+
   const toolCalls = parseToolCalls(rawMessage.tool_calls);
-  if (content === null && !toolCalls) {
+  if (content === null && !toolCalls && finishReason !== "length") {
     throw new SarvamClientError(
       "MALFORMED_RESPONSE",
       "Sarvam API response message had neither text content nor tool calls.",
       status
     );
   }
-
-  const finishReason =
-    typeof firstChoice.finish_reason === "string" ? firstChoice.finish_reason : null;
 
   const cachedRaw =
     data.usage?.prompt_tokens_details?.cached_tokens ?? data.usage?.cached_tokens;
@@ -326,11 +328,15 @@ export function createSarvamChatClient(options: SarvamClientOptions = {}) {
     }
 
     const requestBody: Record<string, unknown> = {
-      model: SARVAM_DEFAULT_MODEL,
+      model: input.model?.trim() || SARVAM_DEFAULT_MODEL,
       messages: input.messages,
       max_tokens: maxTokens,
       temperature,
     };
+
+    if (input.reasoningEffort !== undefined) {
+      requestBody.reasoning_effort = input.reasoningEffort;
+    }
 
     if (input.tools && input.tools.length > 0) {
       requestBody.tools = input.tools;

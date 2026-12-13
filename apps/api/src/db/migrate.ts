@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "pg";
 import { loadApiConfig } from "../config/env.js";
+import { resolvePgSslOption } from "./pool.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS_DIR = path.resolve(__dirname, "../../../../supabase/migrations");
@@ -18,9 +19,10 @@ async function runMigrations(): Promise<void> {
 
   const client = new Client({
     connectionString: config.supabaseDirectUrl,
-    ssl: {
-      rejectUnauthorized: config.supabaseSslRejectUnauthorized,
-    },
+    ssl: resolvePgSslOption(
+      config.supabaseDirectUrl,
+      config.supabaseSslRejectUnauthorized
+    ),
   });
 
   await client.connect();

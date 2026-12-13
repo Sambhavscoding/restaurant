@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { Client } from "pg";
 import { loadApiConfig } from "../config/env.js";
+import { resolvePgSslOption } from "./pool.js";
 
 const RESTAURANT_ID = "11111111-1111-4111-8111-111111111111";
 const OUTLET_ID = "22222222-2222-4222-8222-222222222222";
@@ -18,9 +19,10 @@ async function seedPrototype(): Promise<void> {
 
   const client = new Client({
     connectionString: config.supabaseDirectUrl,
-    ssl: {
-      rejectUnauthorized: config.supabaseSslRejectUnauthorized,
-    },
+    ssl: resolvePgSslOption(
+      config.supabaseDirectUrl,
+      config.supabaseSslRejectUnauthorized
+    ),
   });
 
   await client.connect();

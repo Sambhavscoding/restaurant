@@ -45,6 +45,7 @@ const ALL_TENANT_TABLES = [
   "recovery_states",
   "recovery_order_checks",
   "recovery_table_checks",
+  "menu_import_jobs",
 ] as const;
 
 async function seedTenantData(
@@ -258,15 +259,32 @@ test(
 
     try {
       await resetTestDatabase(admin);
-      await applyMigrations(admin, { from: 1, upTo: 18 });
+      await applyMigrations(admin, { from: 1, upTo: 22 });
       tenantAIds = await seedTenantData(admin, TENANT_A, "a");
       tenantBIds = await seedTenantData(admin, TENANT_B, "b");
+      await admin.query(
+        `INSERT INTO menu_import_jobs (restaurant_id, status, source_filename, mime_type, file_size_bytes, page_count)
+         VALUES ($1, 'ready_for_review', 'b-menu.pdf', 'application/pdf', 1024, 1)`,
+        [TENANT_B]
+      );
     } finally {
       await admin.end();
     }
 
     const apiPool = await createAppApiUserPool(TEST_DB_URL!);
     try {
+      await assert.rejects(
+        () =>
+          withTenantTransaction(apiPool, TENANT_A, (client) =>
+            client.query(
+              `INSERT INTO menu_import_jobs (restaurant_id, status, source_filename, mime_type, file_size_bytes, page_count)
+               VALUES ($1, 'queued', 'hack.pdf', 'application/pdf', 100, 1)`,
+              [TENANT_B]
+            )
+          ),
+        { code: "42501" }
+      );
+
       await withTenantTransaction(apiPool, TENANT_A, async (client) => {
         // 1. Cross-tenant SELECT returns 0 rows on all 31 tenant tables
         for (const table of ALL_TENANT_TABLES) {
@@ -308,6 +326,18 @@ test(
               `INSERT INTO orders (restaurant_id, table_session_id, status, idempotency_key, expected_ready_at, is_updated)
                VALUES ($1, $2, 'Accepted', 'hack-idem', now(), true)`,
               [TENANT_B, tenantBIds.sessionId]
+            )
+          ),
+        { code: "42501" }
+      );
+
+      await assert.rejects(
+        () =>
+          withTenantTransaction(apiPool, TENANT_A, (client) =>
+            client.query(
+              `INSERT INTO menu_import_jobs (restaurant_id, status, source_filename, mime_type, file_size_bytes, page_count)
+               VALUES ($1, 'queued', 'hack.pdf', 'application/pdf', 100, 1)`,
+              [TENANT_B]
             )
           ),
         { code: "42501" }

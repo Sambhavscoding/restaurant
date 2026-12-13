@@ -7,6 +7,7 @@ import {
   type MenuCategoryDto,
   type MenuItemDto,
 } from "@restaurant/shared";
+import { AdminMenuImportSection } from "./AdminMenuImportSection";
 
 function splitCsv(raw: string): string[] {
   return raw
@@ -221,6 +222,12 @@ export function AdminMenuPanel() {
     <div style={{ display: "grid", gap: "1rem" }}>
       {error && <p className="badge badge-warn">{error}</p>}
       {notice && <p className="badge badge-ok">{notice}</p>}
+
+      <AdminMenuImportSection
+        categories={categories}
+        existingItems={items}
+        onPublished={loadMenu}
+      />
 
       <div className="card">
         <h2>Categories ({categories.length})</h2>

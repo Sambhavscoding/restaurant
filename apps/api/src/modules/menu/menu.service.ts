@@ -1,17 +1,21 @@
 import type { Pool } from "pg";
-import type {
-  CreateMenuCategoryRequest,
-  CreateMenuItemRequest,
-  DietaryTag,
-  FailedAvailabilityItem,
-  MenuCategoryDto,
-  MenuItemDto,
-  MenuSearchResponse,
-  PublicMenuItemDto,
-  PublicMenuResponse,
-  UpdateMenuCategoryRequest,
-  UpdateMenuItemRequest,
-  VerifyAllergensRequest,
+import {
+  hasLikelyNonVegName,
+  normalizeMenuMatchKey,
+  type CreateMenuCategoryRequest,
+  type CreateMenuItemRequest,
+  type DietaryTag,
+  type FailedAvailabilityItem,
+  type MenuCategoryDto,
+  type MenuImportPublishSummary,
+  type MenuItemDto,
+  type MenuSearchResponse,
+  type PublicMenuItemDto,
+  type PublicMenuResponse,
+  type PublishMenuImportItemInput,
+  type UpdateMenuCategoryRequest,
+  type UpdateMenuItemRequest,
+  type VerifyAllergensRequest,
 } from "@restaurant/shared";
 import { withTenantTransaction, type QueryableClient } from "../../db/tenant-context.js";
 import {
@@ -66,6 +70,7 @@ interface MenuItemRow {
   description_en: string | null;
   description_hi: string | null;
   description_bn: string | null;
+  description_is_ai?: boolean;
   price_paise: number;
   prep_minutes: number;
   dietary_tag: DietaryTag;
@@ -107,6 +112,7 @@ function mapMenuItemRow(row: MenuItemRow): MenuItemDto {
     descriptionEn: row.description_en,
     descriptionHi: row.description_hi,
     descriptionBn: row.description_bn,
+    descriptionIsAi: Boolean(row.description_is_ai),
     pricePaise: row.price_paise,
     prepMinutes: row.prep_minutes,
     dietaryTag: row.dietary_tag,
@@ -136,6 +142,7 @@ function toPublicMenuItem(item: MenuItemDto): PublicMenuItemDto {
     descriptionEn: item.descriptionEn,
     descriptionHi: item.descriptionHi,
     descriptionBn: item.descriptionBn,
+    descriptionIsAi: item.descriptionIsAi,
     pricePaise: item.pricePaise,
     prepMinutes: item.prepMinutes,
     dietaryTag: item.dietaryTag,
@@ -269,7 +276,7 @@ export class MenuService {
       );
       const itemRes = await client.query<MenuItemRow>(
         `SELECT m.id, m.restaurant_id, m.category_id, m.name_en, m.name_hi, m.name_bn,
-                m.description_en, m.description_hi, m.description_bn,
+                m.description_en, m.description_hi, m.description_bn, m.description_is_ai,
                 m.price_paise, m.prep_minutes, m.dietary_tag,
                 m.allergen_tags, m.allergen_verified, m.allergen_verified_by,
                 s.display_name AS allergen_verified_by_name,
@@ -291,7 +298,7 @@ export class MenuService {
     return withTenantTransaction(this.pool, restaurantId, async (client) => {
       const itemRes = await client.query<MenuItemRow>(
         `SELECT m.id, m.restaurant_id, m.category_id, m.name_en, m.name_hi, m.name_bn,
-                m.description_en, m.description_hi, m.description_bn,
+                m.description_en, m.description_hi, m.description_bn, m.description_is_ai,
                 m.price_paise, m.prep_minutes, m.dietary_tag,
                 m.allergen_tags, m.allergen_verified, m.allergen_verified_by,
                 s.display_name AS allergen_verified_by_name,
@@ -323,7 +330,7 @@ export class MenuService {
       );
       const itemRes = await client.query<MenuItemRow>(
         `SELECT m.id, m.restaurant_id, m.category_id, m.name_en, m.name_hi, m.name_bn,
-                m.description_en, m.description_hi, m.description_bn,
+                m.description_en, m.description_hi, m.description_bn, m.description_is_ai,
                 m.price_paise, m.prep_minutes, m.dietary_tag,
                 m.allergen_tags, m.allergen_verified, m.allergen_verified_by,
                 m.allergen_verified_at, m.search_aliases,
@@ -465,6 +472,17 @@ export class MenuService {
     actorStaffId: string,
     input: CreateMenuItemRequest
   ): Promise<MenuItemDto> {
+    return withTenantTransaction(this.pool, restaurantId, (client) =>
+      this.createMenuItemInClient(client, restaurantId, actorStaffId, input)
+    );
+  }
+
+  async createMenuItemInClient(
+    client: QueryableClient,
+    restaurantId: string,
+    actorStaffId: string,
+    input: CreateMenuItemRequest
+  ): Promise<MenuItemDto> {
     const nameEn = input.nameEn.trim();
     if (!nameEn || nameEn.length > 140) {
       throw new MenuServiceError(
@@ -502,56 +520,55 @@ export class MenuService {
       validateAndNormalizeAliases(input.searchAliases)
     );
 
-    return withTenantTransaction(this.pool, restaurantId, async (client) => {
-      const catCheck = await client.query<{ id: string }>(
-        `SELECT id FROM menu_categories WHERE id = $1`,
-        [input.categoryId]
-      );
-      if (!catCheck.rows[0]) {
-        throw new MenuServiceError("CATEGORY_NOT_FOUND", "Menu category not found.", 404);
-      }
+    const catCheck = await client.query<{ id: string }>(
+      `SELECT id FROM menu_categories WHERE id = $1`,
+      [input.categoryId]
+    );
+    if (!catCheck.rows[0]) {
+      throw new MenuServiceError("CATEGORY_NOT_FOUND", "Menu category not found.", 404);
+    }
 
-      const inserted = await client.query<MenuItemRow>(
-        `INSERT INTO menu_items (
-           restaurant_id, category_id, name_en, name_hi, name_bn,
-           description_en, description_hi, description_bn,
-           price_paise, prep_minutes, dietary_tag,
-           allergen_tags, allergen_verified, allergen_verified_by, allergen_verified_at,
-           search_aliases, is_available, is_active
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, false, NULL, NULL, $13, $14, true)
-         RETURNING id, restaurant_id, category_id, name_en, name_hi, name_bn,
-                   description_en, description_hi, description_bn,
-                   price_paise, prep_minutes, dietary_tag,
-                   allergen_tags, allergen_verified, allergen_verified_by, allergen_verified_at,
-                   search_aliases, is_available, is_active, created_at, updated_at`,
-        [
-          restaurantId,
-          input.categoryId,
-          nameEn,
-          normalizeOptionalText(input.nameHi),
-          normalizeOptionalText(input.nameBn),
-          normalizeOptionalText(input.descriptionEn),
-          normalizeOptionalText(input.descriptionHi),
-          normalizeOptionalText(input.descriptionBn),
-          pricePaise,
-          prepMinutes,
-          dietaryTag,
-          allergenTags,
-          searchAliases,
-          input.isAvailable !== undefined ? Boolean(input.isAvailable) : true,
-        ]
-      );
+    const inserted = await client.query<MenuItemRow>(
+      `INSERT INTO menu_items (
+         restaurant_id, category_id, name_en, name_hi, name_bn,
+         description_en, description_hi, description_bn, description_is_ai,
+         price_paise, prep_minutes, dietary_tag,
+         allergen_tags, allergen_verified, allergen_verified_by, allergen_verified_at,
+         search_aliases, is_available, is_active
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, false, NULL, NULL, $14, $15, true)
+       RETURNING id, restaurant_id, category_id, name_en, name_hi, name_bn,
+                 description_en, description_hi, description_bn, description_is_ai,
+                 price_paise, prep_minutes, dietary_tag,
+                 allergen_tags, allergen_verified, allergen_verified_by, allergen_verified_at,
+                 search_aliases, is_available, is_active, created_at, updated_at`,
+      [
+        restaurantId,
+        input.categoryId,
+        nameEn,
+        normalizeOptionalText(input.nameHi),
+        normalizeOptionalText(input.nameBn),
+        normalizeOptionalText(input.descriptionEn),
+        normalizeOptionalText(input.descriptionHi),
+        normalizeOptionalText(input.descriptionBn),
+        Boolean(input.descriptionIsAi),
+        pricePaise,
+        prepMinutes,
+        dietaryTag,
+        allergenTags,
+        searchAliases,
+        input.isAvailable !== undefined ? Boolean(input.isAvailable) : true,
+      ]
+    );
 
-      const created = inserted.rows[0];
-      await client.query(
-        `INSERT INTO audit_events (restaurant_id, actor_type, actor_id, action, target_type, target_id)
-         VALUES ($1, 'staff', $2, 'menu_item.created', 'menu_item', $3)`,
-        [restaurantId, actorStaffId, created.id]
-      );
+    const created = inserted.rows[0];
+    await client.query(
+      `INSERT INTO audit_events (restaurant_id, actor_type, actor_id, action, target_type, target_id)
+       VALUES ($1, 'staff', $2, 'menu_item.created', 'menu_item', $3)`,
+      [restaurantId, actorStaffId, created.id]
+    );
 
-      return mapMenuItemRow(created);
-    });
+    return mapMenuItemRow(created);
   }
 
   async updateMenuItem(
@@ -560,10 +577,21 @@ export class MenuService {
     itemId: string,
     input: UpdateMenuItemRequest
   ): Promise<MenuItemDto> {
-    return withTenantTransaction(this.pool, restaurantId, async (client) => {
+    return withTenantTransaction(this.pool, restaurantId, (client) =>
+      this.updateMenuItemInClient(client, restaurantId, actorStaffId, itemId, input)
+    );
+  }
+
+  async updateMenuItemInClient(
+    client: QueryableClient,
+    restaurantId: string,
+    actorStaffId: string,
+    itemId: string,
+    input: UpdateMenuItemRequest
+  ): Promise<MenuItemDto> {
       const currentRes = await client.query<MenuItemRow>(
         `SELECT id, restaurant_id, category_id, name_en, name_hi, name_bn,
-                description_en, description_hi, description_bn,
+                description_en, description_hi, description_bn, description_is_ai,
                 price_paise, prep_minutes, dietary_tag,
                 allergen_tags, allergen_verified, allergen_verified_by, allergen_verified_at,
                 search_aliases, is_available, is_active, created_at, updated_at
@@ -612,6 +640,14 @@ export class MenuService {
         input.descriptionBn !== undefined
           ? normalizeOptionalText(input.descriptionBn)
           : current.description_bn;
+      const nextDescIsAi =
+        input.descriptionIsAi !== undefined
+          ? Boolean(input.descriptionIsAi)
+          : input.descriptionEn !== undefined ||
+              input.descriptionHi !== undefined ||
+              input.descriptionBn !== undefined
+            ? false
+            : Boolean(current.description_is_ai);
 
       const nextPricePaise =
         input.pricePaise !== undefined ? Number(input.pricePaise) : current.price_paise;
@@ -672,15 +708,16 @@ export class MenuService {
          SET category_id = $2,
              name_en = $3, name_hi = $4, name_bn = $5,
              description_en = $6, description_hi = $7, description_bn = $8,
-             price_paise = $9, prep_minutes = $10, dietary_tag = $11,
-             allergen_tags = $12,
-             allergen_verified = $13, allergen_verified_by = $14, allergen_verified_at = $15,
-             search_aliases = $16,
-             is_available = $17, is_active = $18,
+             description_is_ai = $9,
+             price_paise = $10, prep_minutes = $11, dietary_tag = $12,
+             allergen_tags = $13,
+             allergen_verified = $14, allergen_verified_by = $15, allergen_verified_at = $16,
+             search_aliases = $17,
+             is_available = $18, is_active = $19,
              updated_at = now()
          WHERE id = $1
          RETURNING id, restaurant_id, category_id, name_en, name_hi, name_bn,
-                   description_en, description_hi, description_bn,
+                   description_en, description_hi, description_bn, description_is_ai,
                    price_paise, prep_minutes, dietary_tag,
                    allergen_tags, allergen_verified, allergen_verified_by, allergen_verified_at,
                    search_aliases, is_available, is_active, created_at, updated_at`,
@@ -693,6 +730,7 @@ export class MenuService {
           nextDescEn,
           nextDescHi,
           nextDescBn,
+          nextDescIsAi,
           nextPricePaise,
           nextPrepMinutes,
           nextDietaryTag,
@@ -718,7 +756,268 @@ export class MenuService {
       );
 
       return mapMenuItemRow(updated.rows[0]);
-    });
+  }
+
+  async publishMenuImportInClient(
+    client: QueryableClient,
+    restaurantId: string,
+    actorStaffId: string,
+    items: PublishMenuImportItemInput[]
+  ): Promise<MenuImportPublishSummary> {
+    if (!Array.isArray(items) || items.length === 0) {
+      throw new MenuServiceError(
+        "EMPTY_IMPORT",
+        "At least one approved item is required to publish.",
+        400
+      );
+    }
+
+    const normalizeKey = (value: string): string => normalizeMenuMatchKey(value);
+
+    const catsRes = await client.query<MenuCategoryRow>(
+      `SELECT id, restaurant_id, name_en, name_hi, name_bn, sort_order, is_active, created_at
+       FROM menu_categories
+       ORDER BY sort_order ASC, created_at ASC`
+    );
+    const categoryByKey = new Map<string, MenuCategoryRow>();
+    let maxSortOrder = 0;
+    for (const cat of catsRes.rows) {
+      const key = normalizeKey(cat.name_en);
+      if (!categoryByKey.has(key)) {
+        categoryByKey.set(key, cat);
+      }
+      if (cat.sort_order > maxSortOrder) {
+        maxSortOrder = cat.sort_order;
+      }
+    }
+
+    const itemsRes = await client.query<MenuItemRow>(
+      `SELECT id, restaurant_id, category_id, name_en, name_hi, name_bn,
+              description_en, description_hi, description_bn, description_is_ai,
+              price_paise, prep_minutes, dietary_tag,
+              allergen_tags, allergen_verified, allergen_verified_by, allergen_verified_at,
+              search_aliases, is_available, is_active, created_at, updated_at
+       FROM menu_items
+       WHERE is_active = true`
+    );
+    const itemByKey = new Map<string, MenuItemRow>();
+    const itemById = new Map<string, MenuItemRow>();
+    for (const row of itemsRes.rows) {
+      itemById.set(row.id, row);
+      const key = `${row.category_id}::${normalizeKey(row.name_en)}`;
+      if (!itemByKey.has(key)) {
+        itemByKey.set(key, row);
+      }
+    }
+
+    let createdCount = 0;
+    let updatedCount = 0;
+    let unchangedCount = 0;
+    let categoriesCreatedCount = 0;
+    const seenPublishKeys = new Set<string>();
+
+    for (const row of items) {
+      if (!row.dietaryConfirmed) {
+        throw new MenuServiceError(
+          "DIETARY_CONFIRMATION_REQUIRED",
+          `Dietary tag must be confirmed for "${row.nameEn}".`,
+          400
+        );
+      }
+      if (!VALID_DIETARY_TAGS.has(row.dietaryTag)) {
+        throw new MenuServiceError("INVALID_DIETARY_TAG", "Invalid dietary tag.", 400);
+      }
+
+      const categoryName = row.categoryName.trim().replace(/\s+/g, " ");
+      if (!categoryName || categoryName.length > 100) {
+        throw new MenuServiceError(
+          "INVALID_CATEGORY_NAME",
+          "Category name must be between 1 and 100 characters.",
+          400
+        );
+      }
+
+      const catKey = normalizeKey(categoryName);
+      let category = categoryByKey.get(catKey);
+      if (!category) {
+        maxSortOrder += 1;
+        const insertedCat = await client.query<MenuCategoryRow>(
+          `INSERT INTO menu_categories (restaurant_id, name_en, name_hi, name_bn, sort_order)
+           VALUES ($1, $2, NULL, NULL, $3)
+           RETURNING id, restaurant_id, name_en, name_hi, name_bn, sort_order, is_active, created_at`,
+          [restaurantId, categoryName, maxSortOrder]
+        );
+        category = insertedCat.rows[0];
+        categoryByKey.set(catKey, category);
+        categoriesCreatedCount += 1;
+        await client.query(
+          `INSERT INTO audit_events (restaurant_id, actor_type, actor_id, action, target_type, target_id)
+           VALUES ($1, 'staff', $2, 'menu_category.created', 'menu_category', $3)`,
+          [restaurantId, actorStaffId, category.id]
+        );
+      } else if (!category.is_active) {
+        await client.query(
+          `UPDATE menu_categories SET is_active = true WHERE id = $1`,
+          [category.id]
+        );
+        category.is_active = true;
+      }
+
+      const normalizedItemName = row.nameEn.trim().replace(/\s+/g, " ");
+      if (
+        row.dietaryTag === "veg" &&
+        hasLikelyNonVegName(normalizedItemName, categoryName) &&
+        !row.allowNonVegNameOverride
+      ) {
+        throw new MenuServiceError(
+          "NON_VEG_NAME_MARKED_VEG",
+          `Item "${normalizedItemName}" looks non-veg but is tagged "veg". Change dietaryTag or confirm override.`,
+          400
+        );
+      }
+      const itemKey = `${category.id}::${normalizeKey(normalizedItemName)}`;
+      if (seenPublishKeys.has(itemKey)) {
+        throw new MenuServiceError(
+          "DUPLICATE_IMPORT_ITEM",
+          `Duplicate item "${normalizedItemName}" in category "${categoryName}".`,
+          400
+        );
+      }
+      seenPublishKeys.add(itemKey);
+
+      const priceRupeesNum = Number(row.priceRupees);
+      if (!Number.isFinite(priceRupeesNum) || priceRupeesNum < 0) {
+        throw new MenuServiceError(
+          "INVALID_PRICE",
+          `Price must be a non-negative number for "${normalizedItemName}".`,
+          400
+        );
+      }
+      const pricePaise = Math.round(priceRupeesNum * 100);
+
+      const existing =
+        (row.targetItemId ? itemById.get(row.targetItemId) : undefined) ??
+        itemByKey.get(itemKey);
+      if (!existing) {
+        const hasAnyDesc = Boolean(
+          normalizeOptionalText(row.descriptionEn) ||
+            normalizeOptionalText(row.descriptionHi) ||
+            normalizeOptionalText(row.descriptionBn)
+        );
+        const created = await this.createMenuItemInClient(client, restaurantId, actorStaffId, {
+          categoryId: category.id,
+          nameEn: normalizedItemName,
+          nameHi: normalizeOptionalText(row.nameHi),
+          nameBn: normalizeOptionalText(row.nameBn),
+          descriptionEn: normalizeOptionalText(row.descriptionEn),
+          descriptionHi: normalizeOptionalText(row.descriptionHi),
+          descriptionBn: normalizeOptionalText(row.descriptionBn),
+          descriptionIsAi: Boolean(row.descriptionIsAi && hasAnyDesc),
+          pricePaise,
+          prepMinutes: row.prepMinutes != null ? Number(row.prepMinutes) : 15,
+          dietaryTag: row.dietaryTag,
+          allergenTags: row.allergenTags ?? [],
+          searchAliases: row.searchAliases ?? [],
+          isAvailable: true,
+        });
+        itemByKey.set(itemKey, {
+          id: created.id,
+          restaurant_id: created.restaurantId,
+          category_id: created.categoryId,
+          name_en: created.nameEn,
+          name_hi: created.nameHi,
+          name_bn: created.nameBn,
+          description_en: created.descriptionEn,
+          description_hi: created.descriptionHi,
+          description_bn: created.descriptionBn,
+          description_is_ai: created.descriptionIsAi,
+          price_paise: created.pricePaise,
+          prep_minutes: created.prepMinutes,
+          dietary_tag: created.dietaryTag,
+          allergen_tags: created.allergenTags,
+          allergen_verified: created.allergenVerified,
+          allergen_verified_by: created.allergenVerifiedBy,
+          allergen_verified_at: null,
+          search_aliases: created.searchAliases,
+          is_available: created.isAvailable,
+          is_active: created.isActive,
+          created_at: new Date(created.createdAt),
+          updated_at: new Date(created.updatedAt),
+        });
+        createdCount += 1;
+        continue;
+      }
+
+      // Existing item: never overwrite a saved description; blank extracted values never overwrite saved ones; never change isAvailable.
+      const nextNameHi = normalizeOptionalText(row.nameHi);
+      const nextNameBn = normalizeOptionalText(row.nameBn);
+      const extractedDescEn = normalizeOptionalText(row.descriptionEn);
+      const extractedDescHi = normalizeOptionalText(row.descriptionHi);
+      const extractedDescBn = normalizeOptionalText(row.descriptionBn);
+      const nextDescEn = existing.description_en === null ? extractedDescEn : null;
+      const nextDescHi = existing.description_hi === null ? extractedDescHi : null;
+      const nextDescBn = existing.description_bn === null ? extractedDescBn : null;
+      const fillsAnyEmptyDesc = Boolean(nextDescEn || nextDescHi || nextDescBn);
+      const nextDescIsAi = fillsAnyEmptyDesc
+        ? Boolean(row.descriptionIsAi)
+        : Boolean(existing.description_is_ai);
+      const nextAllergens =
+        row.allergenTags && row.allergenTags.length > 0
+          ? wrapValidation(() => normalizeAllergenTags(row.allergenTags))
+          : undefined;
+      const nextAliases =
+        row.searchAliases && row.searchAliases.length > 0
+          ? wrapValidation(() => validateAndNormalizeAliases(row.searchAliases))
+          : undefined;
+      const nextPrep = row.prepMinutes != null ? Number(row.prepMinutes) : undefined;
+
+      const patch: UpdateMenuItemRequest = {
+        nameEn: normalizedItemName,
+        pricePaise,
+        dietaryTag: row.dietaryTag,
+        ...(nextNameHi !== null ? { nameHi: nextNameHi } : {}),
+        ...(nextNameBn !== null ? { nameBn: nextNameBn } : {}),
+        ...(nextDescEn !== null ? { descriptionEn: nextDescEn } : {}),
+        ...(nextDescHi !== null ? { descriptionHi: nextDescHi } : {}),
+        ...(nextDescBn !== null ? { descriptionBn: nextDescBn } : {}),
+        ...(fillsAnyEmptyDesc ? { descriptionIsAi: nextDescIsAi } : {}),
+        ...(nextPrep !== undefined ? { prepMinutes: nextPrep } : {}),
+        ...(nextAllergens !== undefined ? { allergenTags: nextAllergens } : {}),
+        ...(nextAliases !== undefined ? { searchAliases: nextAliases } : {}),
+      };
+
+      const changed =
+        normalizedItemName !== existing.name_en ||
+        pricePaise !== existing.price_paise ||
+        row.dietaryTag !== existing.dietary_tag ||
+        (nextNameHi !== null && nextNameHi !== existing.name_hi) ||
+        (nextNameBn !== null && nextNameBn !== existing.name_bn) ||
+        fillsAnyEmptyDesc ||
+        (nextPrep !== undefined && nextPrep !== existing.prep_minutes) ||
+        (nextAllergens !== undefined && !arraysEqual(nextAllergens, existing.allergen_tags)) ||
+        (nextAliases !== undefined && !arraysEqual(nextAliases, existing.search_aliases));
+
+      if (!changed) {
+        unchangedCount += 1;
+        continue;
+      }
+
+      await this.updateMenuItemInClient(
+        client,
+        restaurantId,
+        actorStaffId,
+        existing.id,
+        patch
+      );
+      updatedCount += 1;
+    }
+
+    return {
+      createdCount,
+      updatedCount,
+      unchangedCount,
+      categoriesCreatedCount,
+    };
   }
 
   async verifyItemAllergens(
@@ -740,7 +1039,7 @@ export class MenuService {
              updated_at = now()
          WHERE id = $1 AND is_active = true
          RETURNING id, restaurant_id, category_id, name_en, name_hi, name_bn,
-                   description_en, description_hi, description_bn,
+                   description_en, description_hi, description_bn, description_is_ai,
                    price_paise, prep_minutes, dietary_tag,
                    allergen_tags, allergen_verified, allergen_verified_by, allergen_verified_at,
                    search_aliases, is_available, is_active, created_at, updated_at`,
@@ -778,7 +1077,7 @@ export class MenuService {
          SET is_available = $2, updated_at = now()
          WHERE id = $1 AND is_active = true
          RETURNING id, restaurant_id, category_id, name_en, name_hi, name_bn,
-                   description_en, description_hi, description_bn,
+                   description_en, description_hi, description_bn, description_is_ai,
                    price_paise, prep_minutes, dietary_tag,
                    allergen_tags, allergen_verified, allergen_verified_by, allergen_verified_at,
                    search_aliases, is_available, is_active, created_at, updated_at`,

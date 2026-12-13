@@ -17,6 +17,10 @@ import { SetupService } from "./modules/setup/setup.service.js";
 import { createSetupRouter } from "./modules/setup/setup.routes.js";
 import { MenuService, type MenuEventListener } from "./modules/menu/menu.service.js";
 import { createMenuRouter } from "./modules/menu/menu.routes.js";
+import { createSarvamChatClient } from "./modules/ai-ordering/sarvam-client.js";
+import { createSarvamDocAiClient } from "./modules/menu-import/sarvam-doc-ai.client.js";
+import { MenuImportService } from "./modules/menu-import/menu-import.service.js";
+import { createMenuImportRouter } from "./modules/menu-import/menu-import.routes.js";
 import { KitchenService, type KitchenEventListener } from "./modules/kitchen/kitchen.service.js";
 import { createKitchenRouter } from "./modules/kitchen/kitchen.routes.js";
 import { BillingService } from "./modules/billing/billing.service.js";
@@ -141,6 +145,19 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
 
     const menuService = new MenuService(deps.pool, deps.menuEvents);
     app.use(createMenuRouter(deps.pool, menuService));
+
+    const sarvamImportDocAi = createSarvamDocAiClient({ apiKey: config.sarvamApiKey });
+    const sarvamImportChat = createSarvamChatClient({
+      apiKey: config.sarvamApiKey,
+      timeoutMs: 60_000,
+    });
+    const menuImportService = new MenuImportService(
+      deps.pool,
+      menuService,
+      sarvamImportDocAi,
+      sarvamImportChat.sendChatCompletion
+    );
+    app.use(createMenuImportRouter(deps.pool, menuImportService));
 
     const kitchenService = new KitchenService(deps.pool, deps.kitchenEvents);
     app.use(createKitchenRouter(deps.pool, kitchenService));

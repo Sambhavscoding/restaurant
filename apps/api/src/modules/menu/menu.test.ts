@@ -46,6 +46,7 @@ function createMenuMockPool() {
     description_en: string | null;
     description_hi: string | null;
     description_bn: string | null;
+    description_is_ai?: boolean;
     price_paise: number;
     prep_minutes: number;
     dietary_tag: "veg" | "non_veg" | "jain";
@@ -130,15 +131,16 @@ function createMenuMockPool() {
           description_en: (params?.[5] as string | null) ?? null,
           description_hi: (params?.[6] as string | null) ?? null,
           description_bn: (params?.[7] as string | null) ?? null,
-          price_paise: Number(params?.[8]),
-          prep_minutes: Number(params?.[9]),
-          dietary_tag: params?.[10] as "veg" | "non_veg" | "jain",
-          allergen_tags: params?.[11] as string[],
+          description_is_ai: Boolean(params?.[8]),
+          price_paise: Number(params?.[9]),
+          prep_minutes: Number(params?.[10]),
+          dietary_tag: params?.[11] as "veg" | "non_veg" | "jain",
+          allergen_tags: params?.[12] as string[],
           allergen_verified: false,
           allergen_verified_by: null,
           allergen_verified_at: null,
-          search_aliases: params?.[12] as string[],
-          is_available: Boolean(params?.[13]),
+          search_aliases: params?.[13] as string[],
+          is_available: Boolean(params?.[14]),
           is_active: true,
           created_at: new Date(),
           updated_at: new Date(),
@@ -175,16 +177,17 @@ function createMenuMockPool() {
         item.description_en = (params?.[5] as string | null) ?? null;
         item.description_hi = (params?.[6] as string | null) ?? null;
         item.description_bn = (params?.[7] as string | null) ?? null;
-        item.price_paise = Number(params?.[8]);
-        item.prep_minutes = Number(params?.[9]);
-        item.dietary_tag = params?.[10] as "veg" | "non_veg" | "jain";
-        item.allergen_tags = params?.[11] as string[];
-        item.allergen_verified = Boolean(params?.[12]);
-        item.allergen_verified_by = (params?.[13] as string | null) ?? null;
-        item.allergen_verified_at = (params?.[14] as Date | null) ?? null;
-        item.search_aliases = params?.[15] as string[];
-        item.is_available = Boolean(params?.[16]);
-        item.is_active = Boolean(params?.[17]);
+        item.description_is_ai = Boolean(params?.[8]);
+        item.price_paise = Number(params?.[9]);
+        item.prep_minutes = Number(params?.[10]);
+        item.dietary_tag = params?.[11] as "veg" | "non_veg" | "jain";
+        item.allergen_tags = params?.[12] as string[];
+        item.allergen_verified = Boolean(params?.[13]);
+        item.allergen_verified_by = (params?.[14] as string | null) ?? null;
+        item.allergen_verified_at = (params?.[15] as Date | null) ?? null;
+        item.search_aliases = params?.[16] as string[];
+        item.is_available = Boolean(params?.[17]);
+        item.is_active = Boolean(params?.[18]);
         return { rows: [{ ...item }] };
       }
       if (sql.includes("UPDATE menu_items") && sql.includes("allergen_verified = $3")) {
