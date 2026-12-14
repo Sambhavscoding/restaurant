@@ -948,9 +948,17 @@ export class MenuService {
         continue;
       }
 
-      // Existing item: never overwrite a saved description; blank extracted values never overwrite saved ones; never change isAvailable.
-      const nextNameHi = normalizeOptionalText(row.nameHi);
-      const nextNameBn = normalizeOptionalText(row.nameBn);
+      // Existing item: never overwrite saved nameHi/nameBn, descriptions, allergenTags, or searchAliases; fill only when blank/empty; never change isAvailable.
+      const extractedNameHi = normalizeOptionalText(row.nameHi);
+      const extractedNameBn = normalizeOptionalText(row.nameBn);
+      const nextNameHi =
+        existing.name_hi === null || existing.name_hi.trim() === ""
+          ? extractedNameHi
+          : null;
+      const nextNameBn =
+        existing.name_bn === null || existing.name_bn.trim() === ""
+          ? extractedNameBn
+          : null;
       const extractedDescEn = normalizeOptionalText(row.descriptionEn);
       const extractedDescHi = normalizeOptionalText(row.descriptionHi);
       const extractedDescBn = normalizeOptionalText(row.descriptionBn);
@@ -962,11 +970,15 @@ export class MenuService {
         ? Boolean(row.descriptionIsAi)
         : Boolean(existing.description_is_ai);
       const nextAllergens =
-        row.allergenTags && row.allergenTags.length > 0
+        existing.allergen_tags.length === 0 &&
+        row.allergenTags &&
+        row.allergenTags.length > 0
           ? wrapValidation(() => normalizeAllergenTags(row.allergenTags))
           : undefined;
       const nextAliases =
-        row.searchAliases && row.searchAliases.length > 0
+        existing.search_aliases.length === 0 &&
+        row.searchAliases &&
+        row.searchAliases.length > 0
           ? wrapValidation(() => validateAndNormalizeAliases(row.searchAliases))
           : undefined;
       const nextPrep = row.prepMinutes != null ? Number(row.prepMinutes) : undefined;
@@ -990,12 +1002,12 @@ export class MenuService {
         normalizedItemName !== existing.name_en ||
         pricePaise !== existing.price_paise ||
         row.dietaryTag !== existing.dietary_tag ||
-        (nextNameHi !== null && nextNameHi !== existing.name_hi) ||
-        (nextNameBn !== null && nextNameBn !== existing.name_bn) ||
+        nextNameHi !== null ||
+        nextNameBn !== null ||
         fillsAnyEmptyDesc ||
         (nextPrep !== undefined && nextPrep !== existing.prep_minutes) ||
-        (nextAllergens !== undefined && !arraysEqual(nextAllergens, existing.allergen_tags)) ||
-        (nextAliases !== undefined && !arraysEqual(nextAliases, existing.search_aliases));
+        nextAllergens !== undefined ||
+        nextAliases !== undefined;
 
       if (!changed) {
         unchangedCount += 1;

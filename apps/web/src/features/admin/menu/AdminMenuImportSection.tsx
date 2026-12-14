@@ -248,13 +248,12 @@ export function AdminMenuImportSection({
           trimmedName !== existing.nameEn ||
           nextPricePaise !== existing.pricePaise ||
           (row.dietaryTag !== null && row.dietaryTag !== existing.dietaryTag) ||
-          (row.nameHi?.trim() && row.nameHi.trim() !== (existing.nameHi ?? "")) ||
-          (row.nameBn?.trim() && row.nameBn.trim() !== (existing.nameBn ?? "")) ||
+          (!existing.nameHi && Boolean(row.nameHi?.trim())) ||
+          (!existing.nameBn && Boolean(row.nameBn?.trim())) ||
           fillsEmptyDesc ||
           nextPrep !== existing.prepMinutes ||
-          (nextAllergens.length > 0 &&
-            nextAllergens.join(",") !== existing.allergenTags.join(",")) ||
-          (aliases.length > 0 && aliases.join(",") !== existing.searchAliases.join(","));
+          (existing.allergenTags.length === 0 && nextAllergens.length > 0) ||
+          (existing.searchAliases.length === 0 && aliases.length > 0);
         status = changed ? "updated" : "unchanged";
       }
 

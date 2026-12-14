@@ -1407,3 +1407,124 @@ test("findMissingParsedDishLines flags missing parsed lines and publish blocks p
       err.code === "PARTIAL_IMPORT_CONFIRMATION_REQUIRED"
   );
 });
+
+test("re-upload never overwrites owner-edited nameHi, nameBn, searchAliases, or allergenTags and counts as unchanged", async () => {
+  const { pool, items } = createMenuImportMockPool();
+  const menuService = new MenuService(pool);
+
+  let uploadRun = 0;
+  const docAi: SarvamDocAiClient = {
+    parseDocument: async () => ({
+      sarvamJobId: `doc-owner-${uploadRun}`,
+      parseStatus: "completed",
+      markdown: "MUTTON\n• Kosha Mangsho (4pcs) 450",
+      pagesUsed: 1,
+      failedPages: [],
+    }),
+  };
+
+  const service = new MenuImportService(pool, menuService, docAi, async () => {
+    uploadRun += 1;
+    const isFirst = uploadRun === 1;
+    return {
+      message: {
+        role: "assistant",
+        content: JSON.stringify([
+          {
+            categoryName: "MUTTON",
+            nameEn: "Kosha Mangsho (4pcs)",
+            nameHi: isFirst ? "कोशा मांगशो" : "कोशा मटन करी",
+            nameBn: isFirst ? "কষা মাংস" : "কষা মটন",
+            priceRupees: 450,
+            prepMinutes: null,
+            dietaryTag: "non_veg",
+            descriptionEn: isFirst ? "Mutton dish." : "Another AI mutton dish.",
+            descriptionHi: isFirst ? "मटन डिश।" : "दूसरा मटन।",
+            descriptionBn: isFirst ? "মাটন ডিশ।" : "অন্য মাটন।",
+            descriptionIsAi: true,
+            allergenTags: isFirst ? ["mustard"] : ["dairy", "nuts"],
+            searchAliases: isFirst ? ["kosha mangsho"] : ["mutton kosha", "bengali mutton"],
+            sourceLine: "• Kosha Mangsho (4pcs) 450",
+          },
+        ]),
+      },
+      finishReason: "stop",
+      usage: { promptTokens: 20, completionTokens: 40, totalTokens: 60 },
+      latencyMs: 1,
+      status: 200,
+    };
+  });
+
+  // 1. Initial import & publish
+  const job1 = await service.startImport(REST_A, STAFF_A, {
+    buffer: createSamplePngBuffer(),
+    originalname: "menu1.png",
+  });
+  await service.waitForJob(job1.id);
+  const ready1 = await service.getJob(REST_A, job1.id);
+
+  const pub1 = await service.publishImportJob(REST_A, STAFF_A, ready1.id, {
+    items: ready1.extractedItems.map((d) => ({
+      draftId: d.draftId,
+      categoryName: d.categoryName,
+      nameEn: d.nameEn,
+      nameHi: d.nameHi,
+      nameBn: d.nameBn,
+      priceRupees: 450,
+      prepMinutes: d.prepMinutes,
+      dietaryTag: "non_veg",
+      descriptionEn: d.descriptionEn,
+      descriptionHi: d.descriptionHi,
+      descriptionBn: d.descriptionBn,
+      descriptionIsAi: d.descriptionIsAi,
+      allergenTags: d.allergenTags,
+      searchAliases: d.searchAliases,
+      dietaryConfirmed: true,
+    })),
+  });
+  assert.equal(pub1.summary.createdCount, 1);
+
+  // 2. Owner edits Hindi, Bengali, searchAliases, and allergenTags by hand
+  await menuService.updateMenuItem(REST_A, STAFF_A, items[0].id, {
+    nameHi: "कषा मांगशो (स्पेशल)",
+    nameBn: "কষা মাংস (স্পেশাল)",
+    allergenTags: ["mustard", "garlic"],
+    searchAliases: ["owner kosha"],
+  });
+
+  // 3. Re-import with different AI spellings, aliases, and allergens
+  const job2 = await service.startImport(REST_A, STAFF_A, {
+    buffer: createSamplePngBuffer(),
+    originalname: "menu2.png",
+  });
+  await service.waitForJob(job2.id);
+  const ready2 = await service.getJob(REST_A, job2.id);
+
+  const pub2 = await service.publishImportJob(REST_A, STAFF_A, ready2.id, {
+    items: ready2.extractedItems.map((d) => ({
+      draftId: d.draftId,
+      categoryName: d.categoryName,
+      nameEn: d.nameEn,
+      nameHi: d.nameHi,
+      nameBn: d.nameBn,
+      priceRupees: 450,
+      prepMinutes: d.prepMinutes,
+      dietaryTag: "non_veg",
+      descriptionEn: d.descriptionEn,
+      descriptionHi: d.descriptionHi,
+      descriptionBn: d.descriptionBn,
+      descriptionIsAi: d.descriptionIsAi,
+      allergenTags: d.allergenTags,
+      searchAliases: d.searchAliases,
+      dietaryConfirmed: true,
+    })),
+  });
+
+  assert.equal(pub2.summary.createdCount, 0);
+  assert.equal(pub2.summary.updatedCount, 0);
+  assert.equal(pub2.summary.unchangedCount, 1);
+  assert.equal(items[0].name_hi, "कषा मांगशो (स्पेशल)");
+  assert.equal(items[0].name_bn, "কষা মাংস (স্পেশাল)");
+  assert.deepEqual(items[0].allergen_tags, ["mustard", "garlic"]);
+  assert.deepEqual(items[0].search_aliases, ["owner kosha"]);
+});
