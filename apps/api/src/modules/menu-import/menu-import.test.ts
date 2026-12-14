@@ -25,9 +25,7 @@ import {
 } from "./menu-import.service.js";
 import {
   createSarvamDocAiClient,
-  SARVAM_DOC_AI_MAX_PAGES,
   type SarvamDocAiClient,
-  SarvamDocAiError,
 } from "./sarvam-doc-ai.client.js";
 
 const REST_A = "11111111-1111-4111-8111-111111111111";
