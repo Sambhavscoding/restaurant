@@ -42,13 +42,15 @@ function splitCsv(raw: string): string[] {
 }
 
 function toEditableRow(item: MenuImportDraftItem): EditableImportRow {
+  const hasNonVegConflict =
+    item.dietaryTag === "veg" && hasLikelyNonVegName(item.nameEn, item.categoryName);
   return {
     ...item,
     priceInput: item.priceRupees !== null ? String(item.priceRupees) : "",
     prepInput: item.prepMinutes !== null ? String(item.prepMinutes) : "",
     allergensInput: item.allergenTags.join(", "),
     aliasesInput: item.searchAliases.join(", "),
-    dietaryConfirmed: false,
+    dietaryConfirmed: item.dietaryTag !== null && !hasNonVegConflict,
     allowNonVegNameOverride: false,
   };
 }
@@ -462,7 +464,7 @@ export function AdminMenuImportSection({
   }
 
   return (
-    <div className="card" style={{ display: "grid", gap: "0.75rem" }}>
+    <div className="card" style={{ display: "grid", gap: "0.75rem", minWidth: 0 }}>
       <div>
         <h2>AI Menu Import (Sarvam)</h2>
         <p style={{ fontSize: "0.9rem", opacity: 0.8 }}>
@@ -502,9 +504,19 @@ export function AdminMenuImportSection({
         >
           <div style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", alignItems: "center" }}>
             <strong>{job.sourceFilename}</strong>
-            <span className="badge">Status: {job.status}</span>
-            <span style={{ fontSize: "0.85rem" }}>
-              Pages: {job.pagesUsed}/{job.pageCount} | Tokens: {job.tokensUsed}
+            <span className="badge">
+              Process:{" "}
+              {job.status === "queued"
+                ? "Queued"
+                : job.status === "parsing"
+                  ? "Parsing menu..."
+                  : job.status === "structuring"
+                    ? "Structuring dishes..."
+                    : job.status === "ready_for_review"
+                      ? "Ready for review"
+                      : job.status === "published"
+                        ? "Published"
+                        : "Failed"}
             </span>
           </div>
 
@@ -542,20 +554,6 @@ export function AdminMenuImportSection({
             </div>
           )}
 
-          {job.missingSourceLines && job.missingSourceLines.length > 0 && (
-            <div className="badge badge-warn" style={{ display: "grid", gap: "0.25rem" }}>
-              <span>
-                Count check: {job.missingSourceLines.length} of {job.parsedDishCount} parsed dish
-                line(s) were not found in extracted rows:
-              </span>
-              {job.missingSourceLines.slice(0, 10).map((line, i) => (
-                <span key={i} style={{ fontSize: "0.8rem" }}>
-                  {line}
-                </span>
-              ))}
-            </div>
-          )}
-
           {job.errorMessage && job.status === "failed" && (
             <p className="badge badge-warn">{job.errorMessage}</p>
           )}
@@ -582,7 +580,7 @@ export function AdminMenuImportSection({
       )}
 
       {job?.status === "ready_for_review" && (
-        <div style={{ display: "grid", gap: "0.75rem" }}>
+        <div style={{ display: "grid", gap: "0.75rem", minWidth: 0 }}>
           <div style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", alignItems: "center" }}>
             <span className="badge badge-ok">New: {rowAnalysis.newCount}</span>
             <span className="badge">Updated: {rowAnalysis.updatedCount}</span>
@@ -638,7 +636,7 @@ export function AdminMenuImportSection({
             </div>
           )}
 
-          <div style={{ overflowX: "auto" }}>
+          <div style={{ overflowX: "auto", minWidth: 0 }}>
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem" }}>
               <thead>
                 <tr style={{ textAlign: "left", borderBottom: "1px solid #d4d4d8" }}>
@@ -668,7 +666,7 @@ export function AdminMenuImportSection({
                         verticalAlign: "top",
                       }}
                     >
-                      <td style={{ padding: "0.4rem", minWidth: "130px" }}>
+                      <td style={{ padding: "0.4rem", minWidth: "110px" }}>
                         <div style={{ fontWeight: 600, textTransform: "capitalize" }}>
                           {info.status}
                         </div>
@@ -712,7 +710,7 @@ export function AdminMenuImportSection({
                         )}
                       </td>
 
-                      <td style={{ padding: "0.4rem", display: "grid", gap: "0.25rem", minWidth: "180px" }}>
+                      <td style={{ padding: "0.4rem", display: "grid", gap: "0.25rem", minWidth: "160px" }}>
                         <input
                           type="text"
                           value={row.categoryName}
@@ -739,7 +737,7 @@ export function AdminMenuImportSection({
                         />
                       </td>
 
-                      <td style={{ padding: "0.4rem", minWidth: "110px" }}>
+                      <td style={{ padding: "0.4rem", minWidth: "95px" }}>
                         <input
                           type="number"
                           min="0"
@@ -764,7 +762,7 @@ export function AdminMenuImportSection({
                         </div>
                       </td>
 
-                      <td style={{ padding: "0.4rem", minWidth: "130px" }}>
+                      <td style={{ padding: "0.4rem", minWidth: "115px" }}>
                         <select
                           value={row.dietaryTag ?? ""}
                           onChange={(e) => {
@@ -826,7 +824,7 @@ export function AdminMenuImportSection({
                         </label>
                       </td>
 
-                      <td style={{ padding: "0.4rem", display: "grid", gap: "0.25rem", minWidth: "190px" }}>
+                      <td style={{ padding: "0.4rem", display: "grid", gap: "0.25rem", minWidth: "175px" }}>
                         {row.descriptionIsAi &&
                           Boolean(
                             row.descriptionEn || row.descriptionHi || row.descriptionBn
@@ -887,7 +885,7 @@ export function AdminMenuImportSection({
                         />
                       </td>
 
-                      <td style={{ padding: "0.4rem", maxWidth: "220px", whiteSpace: "pre-wrap" }}>
+                      <td style={{ padding: "0.4rem", maxWidth: "180px", whiteSpace: "pre-wrap" }}>
                         {row.sourceLine}
                       </td>
 

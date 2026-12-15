@@ -219,7 +219,7 @@ export function AdminMenuPanel() {
       : items.filter((item) => item.categoryId === selectedCategory);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: "24px", minWidth: 0 }}>
       {error && <div className="alert alert-error">{error}</div>}
       {notice && <div className="alert alert-success">{notice}</div>}
 

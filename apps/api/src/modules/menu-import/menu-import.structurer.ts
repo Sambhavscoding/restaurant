@@ -64,23 +64,41 @@ const TRAILING_PRICE_RE = /\s+(\d+(?:\.\d{1,2})?)$/;
 const FORBIDDEN_AI_DESC_CLAIMS_RE =
   /\b(nut[- ]?free|gluten[- ]?free|dairy[- ]?free|allergen[- ]?free|soy[- ]?free|healthy|low[- ]?calorie|sugar[- ]?free|spicy|mild|medium[- ]?spice|extra[- ]?hot)\b/i;
 
+function stripHeadingFormatting(line: string): string {
+  let t = line.trim();
+  t = t.replace(/^#{1,6}\s+/, "").trim();
+  // Unwrap bold/italic wrappers like **BIRYANI** or __SIDE DISHES__
+  for (let i = 0; i < 2; i += 1) {
+    t = t.replace(/^(\*\*|__|\*|_)(.+?)\1$/, "$2").trim();
+  }
+  t = t.replace(/:+$/, "").trim();
+  return t;
+}
+
 function isDecorativeOrMenuTitleLine(line: string): boolean {
   const t = line.trim();
-  if (/^#{1,3}\s+this image contains/i.test(t)) return true;
-  if (/^#{1,3}\s+(pujo\s+menu|menu)$/i.test(t)) return true;
+  if (/^!\[[^\]]*\]\(data:image\/[^)]*\)$/i.test(t)) return true;
+  if (/^#{1,6}\s+this image contains/i.test(t)) return true;
+  if (/^#{1,6}\s+(pujo\s+menu|menu)$/i.test(t)) return true;
+  const plain = stripHeadingFormatting(t);
+  if (/^(pujo\s+menu|menu|this image contains.*)$/i.test(plain)) return true;
   return false;
 }
 
 function isTopLevelCategoryHeading(line: string): boolean {
   const t = line.trim();
   if (!t || isDecorativeOrMenuTitleLine(t)) return false;
-  if (/^#{1,3}\s+/.test(t)) return true;
-  if (/^[A-Z][A-Z0-9 ,&/-]{2,}$/.test(t)) return true;
+  // Never treat markdown table rows or separators as single-category headings
+  if (t.startsWith("|")) return false;
+  if (/^#{1,6}\s+/.test(t)) return true;
+  const plain = stripHeadingFormatting(t);
+  if (!plain || TRAILING_PRICE_RE.test(plain)) return false;
+  if (/^[A-Z][A-Z0-9 ,&/'()-]{2,}$/.test(plain)) return true;
   return false;
 }
 
 function extractHeadingText(line: string): string {
-  return line.trim().replace(/^#{1,3}\s+/, "").trim();
+  return stripHeadingFormatting(line);
 }
 
 function isSectionOrHeadingLine(line: string): boolean {
@@ -575,10 +593,11 @@ export async function structureMenuMarkdown(
         }
 
         const content = res.message.content ?? "";
+        const hasMarkdownTable = /^\|.*\|$/m.test(batch.text);
         const items = validateAndNormalizeExtractedArray(
           content,
           batch.batchIndex,
-          batch.categoryName
+          hasMarkdownTable ? null : batch.categoryName
         );
         return { items, error: null };
       } catch (err) {

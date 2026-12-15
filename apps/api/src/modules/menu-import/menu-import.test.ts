@@ -1526,3 +1526,81 @@ test("re-upload never overwrites owner-edited nameHi, nameBn, searchAliases, or 
   assert.deepEqual(items[0].allergen_tags, ["mustard", "garlic"]);
   assert.deepEqual(items[0].search_aliases, ["owner kosha"]);
 });
+
+
+test("splitMarkdownIntoBatches recognizes bold, h4-h6, and colon category headings", () => {
+  const md = [
+    "## NAAN & ROTIS",
+    "Plain Naan 25.00",
+    "**BIRYANI**",
+    "Aloo Biryani 70.00",
+    "#### CHINESE",
+    "Veg Hakka Noodles 60.00",
+    "SIDE DISHES:",
+    "Chicken Kasha (4Pc.) 200.00",
+  ].join("\n");
+
+  const batches = splitMarkdownIntoBatches(md);
+  assert.deepEqual(
+    batches.map((b) => b.categoryName),
+    ["NAAN & ROTIS", "BIRYANI", "CHINESE", "SIDE DISHES"]
+  );
+});
+
+test("two-column markdown table batches preserve per-item model categoryName", async () => {
+  const md = [
+    "## NAAN & ROTIS",
+    "| Dish | Price | Dish 2 | Price 2 |",
+    "| --- | --- | --- | --- |",
+    "| Plain Naan | 25.00 | Aloo Roll | 30.00 |",
+  ].join("\n");
+
+  const result = await structureMenuMarkdown(md, async () => ({
+    message: {
+      role: "assistant",
+      content: JSON.stringify([
+        {
+          categoryName: "NAAN & ROTIS",
+          nameEn: "Plain Naan",
+          nameHi: "प्लेन नान",
+          nameBn: "প্লেন নান",
+          priceRupees: 25,
+          prepMinutes: null,
+          dietaryTag: "veg",
+          descriptionEn: "Classic tandoori flatbread.",
+          descriptionHi: "तंदूरी रोटी।",
+          descriptionBn: "তন্দুরি রুটি।",
+          descriptionIsAi: true,
+          allergenTags: [],
+          searchAliases: [],
+          sourceLine: "Plain Naan 25.00",
+        },
+        {
+          categoryName: "ROLLS & MUGHLI",
+          nameEn: "Aloo Roll",
+          nameHi: "आलू रोल",
+          nameBn: "আলু রোল",
+          priceRupees: 30,
+          prepMinutes: null,
+          dietaryTag: "veg",
+          descriptionEn: "Spiced potato wrap.",
+          descriptionHi: "आलू रोल।",
+          descriptionBn: "আলু রোল।",
+          descriptionIsAi: true,
+          allergenTags: [],
+          searchAliases: [],
+          sourceLine: "Aloo Roll 30.00",
+        },
+      ]),
+    },
+    finishReason: "stop",
+    usage: { promptTokens: 40, completionTokens: 60, totalTokens: 100 },
+    latencyMs: 1,
+    status: 200,
+  }));
+
+  assert.equal(result.batchesFailed, 0);
+  assert.equal(result.items.length, 2);
+  assert.equal(result.items[0].categoryName, "NAAN & ROTIS");
+  assert.equal(result.items[1].categoryName, "ROLLS & MUGHLI");
+});
