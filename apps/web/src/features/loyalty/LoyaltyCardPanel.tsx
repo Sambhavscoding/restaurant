@@ -119,63 +119,76 @@ export function LoyaltyCardPanel() {
   }
 
   return (
-    <div style={{ display: "grid", gap: "1rem" }}>
-      {error && <p className="badge badge-warn">{error}</p>}
-      {notice && <p className="badge badge-ok">{notice}</p>}
+    <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+      {error && <div className="alert alert-error">{error}</div>}
+      {notice && <div className="alert alert-success">{notice}</div>}
 
       {!card ? (
-        <section className="card" style={{ display: "grid", gap: "0.75rem" }}>
-          <div style={{ display: "flex", gap: "0.5rem" }}>
+        <section className="card" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
             <button
               type="button"
-              className={`btn ${mode === "access" ? "btn-primary" : ""}`}
+              className={`btn btn-sm ${mode === "access" ? "btn-primary" : ""}`}
               onClick={() => setMode("access")}
             >
               Access Existing Card
             </button>
             <button
               type="button"
-              className={`btn ${mode === "enroll" ? "btn-primary" : ""}`}
+              className={`btn btn-sm ${mode === "enroll" ? "btn-primary" : ""}`}
               onClick={() => setMode("enroll")}
             >
               Enroll New Card
             </button>
           </div>
 
-          <input
-            type="text"
-            value={restaurantSlug}
-            onChange={(e) => setRestaurantSlug(e.target.value)}
-            placeholder="Restaurant slug (e.g. bistro-demo)"
-            style={{ padding: "0.45rem" }}
-          />
-          <input
-            type="tel"
-            value={phone}
-            onChange={(e) => setPhone(e.target.value)}
-            placeholder="Primary phone number"
-            style={{ padding: "0.45rem" }}
-          />
-          <input
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="Email address (for one-time code)"
-            style={{ padding: "0.45rem" }}
-          />
+          <label className="field">
+            <span className="field-label">Restaurant Slug</span>
+            <input
+              className="input mono"
+              type="text"
+              value={restaurantSlug}
+              onChange={(e) => setRestaurantSlug(e.target.value)}
+              placeholder="bistro-demo"
+            />
+          </label>
 
-          <button type="button" className="btn btn-primary" onClick={() => void handleRequestOtp()}>
+          <label className="field">
+            <span className="field-label">Primary Phone Number</span>
+            <input
+              className="input"
+              type="tel"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="+91 98765 43210"
+            />
+          </label>
+
+          <label className="field">
+            <span className="field-label">Email Address (for one-time code)</span>
+            <input
+              className="input"
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="you@example.com"
+            />
+          </label>
+
+          <button type="button" className="btn btn-primary btn-lg btn-full" onClick={() => void handleRequestOtp()}>
             Send Email Verification Code
           </button>
 
           {otpSent && (
-            <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.5rem" }}>
+            <div style={{ display: "flex", gap: "8px", paddingTop: "8px", borderTop: "1px solid var(--border)" }}>
               <input
+                className="input mono"
                 type="text"
+                inputMode="numeric"
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
                 placeholder="6-digit OTP"
-                style={{ padding: "0.45rem", flex: 1 }}
+                style={{ flex: 1, textAlign: "center", fontWeight: 600 }}
               />
               <button type="button" className="btn btn-primary" onClick={() => void handleVerifyOtp()}>
                 Verify Code
@@ -184,52 +197,94 @@ export function LoyaltyCardPanel() {
           )}
         </section>
       ) : (
-        <section className="card" style={{ display: "grid", gap: "0.75rem" }}>
+        <section className="card" style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <h2>Your Loyalty Card</h2>
-            <span className="badge badge-ok">{card.stampCount} Stamps</span>
+            <div>
+              <h2>Your Loyalty Card</h2>
+              <p className="meta" style={{ fontSize: "12px" }}>{card.verifiedEmail}</p>
+            </div>
+            <span className="pill pill-green" style={{ fontSize: "13px", padding: "5px 12px" }}>
+              {card.stampCount} Stamps
+            </span>
           </div>
-          <p style={{ fontSize: "0.9rem", color: "var(--muted)" }}>
-            Verified email: {card.verifiedEmail}
-          </p>
-          <p style={{ fontSize: "0.85rem", color: "var(--accent)", fontWeight: 600 }}>
-            {card.configNotice}
-          </p>
 
-          <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(5, minmax(0, 1fr))",
+              gap: "8px",
+              padding: "14px",
+              background: "var(--bg)",
+              border: "1px solid var(--border)",
+              borderRadius: "10px",
+            }}
+          >
+            {Array.from({ length: 10 }).map((_, idx) => {
+              const filled = idx < card.stampCount;
+              return (
+                <div
+                  key={idx}
+                  style={{
+                    aspectRatio: "1",
+                    borderRadius: "9999px",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    fontSize: "13px",
+                    fontWeight: 700,
+                    background: filled ? "var(--primary)" : "var(--surface)",
+                    color: filled ? "#ffffff" : "var(--muted)",
+                    border: `1px solid ${filled ? "var(--primary)" : "var(--border)"}`,
+                  }}
+                >
+                  {idx + 1}
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="alert alert-amber" style={{ fontSize: "12px" }}>
+            {card.configNotice}
+          </div>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
             <input
+              className="input mono"
               type="text"
               value={billIdForRedeem}
               onChange={(e) => setBillIdForRedeem(e.target.value)}
               placeholder="Bill ID for redemption"
-              style={{ padding: "0.4rem", flex: "1 1 200px" }}
             />
-            <button
-              type="button"
-              className="btn"
-              disabled={card.stampCount < 5 || !billIdForRedeem.trim()}
-              onClick={() => void handleRedeem("5_stamp")}
-            >
-              Redeem 5-Stamp Reward
-            </button>
-            <button
-              type="button"
-              className="btn"
-              disabled={card.stampCount < 10 || !billIdForRedeem.trim()}
-              onClick={() => void handleRedeem("10_stamp")}
-            >
-              Redeem 10-Stamp Reward
-            </button>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={card.stampCount < 5 || !billIdForRedeem.trim()}
+                onClick={() => void handleRedeem("5_stamp")}
+              >
+                Redeem 5-Stamp Reward
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={card.stampCount < 10 || !billIdForRedeem.trim()}
+                onClick={() => void handleRedeem("10_stamp")}
+              >
+                Redeem 10-Stamp Reward
+              </button>
+            </div>
           </div>
 
-          <div>
-            <h3>Stamp History ({card.ledger.length})</h3>
+          <div style={{ borderTop: "1px solid var(--border)", paddingTop: "14px" }}>
+            <h3 style={{ fontSize: "14px", fontWeight: 600, marginBottom: "8px" }}>
+              Stamp History ({card.ledger.length})
+            </h3>
             {card.ledger.length === 0 ? (
-              <p style={{ color: "var(--muted)", fontSize: "0.9rem" }}>
+              <p className="meta">
                 Earn 1 stamp per day on qualifying paid bills.
               </p>
             ) : (
-              <ul style={{ paddingLeft: "1.1rem", fontSize: "0.9rem" }}>
+              <ul className="list" style={{ fontSize: "13px" }}>
                 {card.ledger.map((entry) => (
                   <li key={entry.id}>
                     {entry.earnedDate}: +{entry.delta} stamp (Bill #{entry.billId.slice(0, 8)})

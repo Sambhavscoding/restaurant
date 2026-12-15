@@ -124,80 +124,165 @@ export function AdminBillingPanel() {
   }
 
   return (
-    <div style={{ display: "grid", gap: "1rem" }}>
-      {error && <p className="badge badge-warn">{error}</p>}
-      {notice && <p className="badge badge-ok">{notice}</p>}
+    <div style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
+      {error && <div className="alert alert-error">{error}</div>}
+      {notice && <div className="alert alert-success">{notice}</div>}
 
-      <section className="card">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}>
+      <section className="card" style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
           <h2>Daily Collection Report</h2>
-          <input
-            type="date"
-            value={reportDate}
-            onChange={(e) => setReportDate(e.target.value)}
-            style={{ padding: "0.3rem 0.5rem" }}
-          />
+          <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "13px", color: "var(--muted)" }}>
+            <span>Report Date</span>
+            <input
+              className="input"
+              type="date"
+              value={reportDate}
+              onChange={(e) => setReportDate(e.target.value)}
+              style={{ width: "auto", padding: "7px 12px", fontSize: "14px" }}
+            />
+          </label>
         </div>
 
         {report ? (
-          <div style={{ display: "grid", gap: "0.5rem", marginTop: "0.75rem" }}>
-            <p>
-              <strong>Paid Bills:</strong> {report.paidBillCount} ·{" "}
-              <strong>Gross Collections:</strong> {formatInr(report.grossTotalPaise)}
-            </p>
-            <div style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap", fontSize: "0.9rem" }}>
-              <span className="badge">
-                Cash: {report.byMethod.cash.count} ({formatInr(report.byMethod.cash.totalPaise)})
-              </span>
-              <span className="badge">
-                UPI: {report.byMethod.upi.count} ({formatInr(report.byMethod.upi.totalPaise)})
-              </span>
-              <span className="badge">
-                Card: {report.byMethod.card.count} ({formatInr(report.byMethod.card.totalPaise)})
-              </span>
+          <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+            <div className="grid-2" style={{ gap: "16px" }}>
+              <div
+                style={{
+                  background: "var(--surface-subtle)",
+                  borderRadius: "10px",
+                  padding: "16px 20px",
+                }}
+              >
+                <div style={{ fontSize: "13px", color: "var(--muted)", fontWeight: 500 }}>
+                  Paid Bills
+                </div>
+                <div style={{ fontSize: "30px", fontWeight: 700, marginTop: "4px", letterSpacing: "-0.5px" }}>
+                  {report.paidBillCount}
+                </div>
+              </div>
+
+              <div
+                style={{
+                  background: "var(--primary-soft)",
+                  borderRadius: "10px",
+                  padding: "16px 20px",
+                }}
+              >
+                <div style={{ fontSize: "13px", color: "var(--primary-ink)", fontWeight: 600 }}>
+                  Gross Collections
+                </div>
+                <div
+                  style={{
+                    fontSize: "30px",
+                    fontWeight: 700,
+                    marginTop: "4px",
+                    letterSpacing: "-0.5px",
+                    color: "var(--primary-ink)",
+                  }}
+                >
+                  {formatInr(report.grossTotalPaise)}
+                </div>
+              </div>
             </div>
-            <div style={{ fontSize: "0.85rem", color: "var(--muted)" }}>
-              Pending attempts: {report.pendingAttempts.count} ({formatInr(report.pendingAttempts.totalPaise)}) ·{" "}
-              Failed attempts: {report.failedAttempts.count} ({formatInr(report.failedAttempts.totalPaise)})
+
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                <span className="pill pill-green">
+                  Cash: {report.byMethod.cash.count} · {formatInr(report.byMethod.cash.totalPaise)}
+                </span>
+                <span className="pill pill-neutral">
+                  UPI: {report.byMethod.upi.count} · {formatInr(report.byMethod.upi.totalPaise)}
+                </span>
+                <span className="pill pill-neutral">
+                  Card: {report.byMethod.card.count} · {formatInr(report.byMethod.card.totalPaise)}
+                </span>
+              </div>
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                <span className="pill pill-amber">
+                  Pending: {report.pendingAttempts.count} ({formatInr(report.pendingAttempts.totalPaise)})
+                </span>
+                <span className="pill pill-danger">
+                  Failed: {report.failedAttempts.count} ({formatInr(report.failedAttempts.totalPaise)})
+                </span>
+              </div>
             </div>
-            <div style={{ fontSize: "0.8rem", fontWeight: 600, color: "var(--accent)" }}>
-              Notice: {report.notice}
+
+            <div className="meta" style={{ fontSize: "12px" }}>
+              {report.notice}
             </div>
           </div>
         ) : (
-          <p style={{ color: "var(--muted)", marginTop: "0.5rem" }}>Sign in as admin to view daily report.</p>
+          <p className="meta">Sign in as admin to view daily report.</p>
         )}
       </section>
 
       {pilotReport && (
-        <section className="card">
+        <section className="card" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
           <h2>Pilot Observational Measures</h2>
-          <p style={{ fontSize: "0.85rem", color: "var(--accent)", fontWeight: 600, marginBottom: "0.5rem" }}>
+          <div className="alert" style={{ background: "var(--surface-subtle)", border: "1px solid var(--border)", color: "var(--muted)" }}>
             {pilotReport.observationNotice}
-          </p>
-          <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap", fontSize: "0.9rem" }}>
-            <span className="badge">
-              Offers: {pilotReport.offersAccepted}/{pilotReport.offersTotal} accepted (
-              {(pilotReport.offerAcceptanceRate * 100).toFixed(1)}%)
-            </span>
-            <span className="badge">Enrolled Diners: {pilotReport.enrolledDinersCount}</span>
-            <span className="badge">60-Day Returns (Enrolled): {pilotReport.enrolled60DayReturnCount}</span>
-            <span className="badge">Stamps Issued: {pilotReport.stampsIssuedCount}</span>
-            <span className="badge">Redemptions: {pilotReport.redemptionsCount}</span>
-            <span className="badge">Completed Orders: {pilotReport.completedOrdersCount}</span>
-            <span className="badge">
-              Ratings: {pilotReport.ratingsCount}
-              {pilotReport.averageRating !== null ? ` (avg ${pilotReport.averageRating}/5)` : ""}
-            </span>
+          </div>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
+              gap: "12px",
+            }}
+          >
+            <div style={{ background: "var(--bg)", border: "1px solid var(--border)", borderRadius: "10px", padding: "12px 14px" }}>
+              <div className="meta" style={{ fontSize: "12px" }}>Offers</div>
+              <div style={{ fontSize: "20px", fontWeight: 700, marginTop: "4px" }}>
+                {pilotReport.offersAccepted}/{pilotReport.offersTotal}
+              </div>
+              <div className="meta" style={{ fontSize: "11px" }}>
+                {(pilotReport.offerAcceptanceRate * 100).toFixed(1)}% accepted
+              </div>
+            </div>
+            <div style={{ background: "var(--bg)", border: "1px solid var(--border)", borderRadius: "10px", padding: "12px 14px" }}>
+              <div className="meta" style={{ fontSize: "12px" }}>Enrolled Diners</div>
+              <div style={{ fontSize: "20px", fontWeight: 700, marginTop: "4px" }}>
+                {pilotReport.enrolledDinersCount}
+              </div>
+            </div>
+            <div style={{ background: "var(--bg)", border: "1px solid var(--border)", borderRadius: "10px", padding: "12px 14px" }}>
+              <div className="meta" style={{ fontSize: "12px" }}>60-Day Returns</div>
+              <div style={{ fontSize: "20px", fontWeight: 700, marginTop: "4px" }}>
+                {pilotReport.enrolled60DayReturnCount}
+              </div>
+            </div>
+            <div style={{ background: "var(--bg)", border: "1px solid var(--border)", borderRadius: "10px", padding: "12px 14px" }}>
+              <div className="meta" style={{ fontSize: "12px" }}>Stamps Issued</div>
+              <div style={{ fontSize: "20px", fontWeight: 700, marginTop: "4px" }}>
+                {pilotReport.stampsIssuedCount}
+              </div>
+            </div>
+            <div style={{ background: "var(--bg)", border: "1px solid var(--border)", borderRadius: "10px", padding: "12px 14px" }}>
+              <div className="meta" style={{ fontSize: "12px" }}>Redemptions</div>
+              <div style={{ fontSize: "20px", fontWeight: 700, marginTop: "4px" }}>
+                {pilotReport.redemptionsCount}
+              </div>
+            </div>
+            <div style={{ background: "var(--bg)", border: "1px solid var(--border)", borderRadius: "10px", padding: "12px 14px" }}>
+              <div className="meta" style={{ fontSize: "12px" }}>Completed Orders</div>
+              <div style={{ fontSize: "20px", fontWeight: 700, marginTop: "4px" }}>
+                {pilotReport.completedOrdersCount}
+              </div>
+            </div>
+            <div style={{ background: "var(--bg)", border: "1px solid var(--border)", borderRadius: "10px", padding: "12px 14px" }}>
+              <div className="meta" style={{ fontSize: "12px" }}>Ratings</div>
+              <div style={{ fontSize: "20px", fontWeight: 700, marginTop: "4px" }}>
+                {pilotReport.averageRating !== null ? `${pilotReport.averageRating} / 5` : pilotReport.ratingsCount}
+              </div>
+            </div>
           </div>
         </section>
       )}
 
       {aiMetrics && (
-        <section className="card" style={{ display: "grid", gap: "0.75rem" }}>
+        <section className="card" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
           <h2>AI Waiter Observability (Last {aiMetrics.windowDays} Days · {aiMetrics.timezone})</h2>
           {aiMetrics.alerts.length > 0 && (
-            <div className="banner" role="alert" style={{ display: "grid", gap: "0.25rem" }}>
+            <div className="alert alert-amber" role="alert" style={{ flexDirection: "column", alignItems: "flex-start" }}>
               {aiMetrics.alerts.map((al) => (
                 <span key={al.code}>
                   <strong>Alert:</strong> {al.message}
@@ -205,40 +290,68 @@ export function AdminBillingPanel() {
               ))}
             </div>
           )}
-          <div style={{ display: "flex", gap: "1rem", flexWrap: "wrap", fontSize: "0.9rem" }}>
-            <span>Requests: <strong>{aiMetrics.totalRequests}</strong></span>
-            <span>Error rate: <strong>{(aiMetrics.errorRate * 100).toFixed(1)}%</strong></span>
-            <span>Fallback rate: <strong>{(aiMetrics.fallbackRate * 100).toFixed(1)}%</strong></span>
-            <span>Clarify rate: <strong>{(aiMetrics.clarificationRate * 100).toFixed(1)}%</strong></span>
-            <span>p50 / p95: <strong>{aiMetrics.p50LatencyMs}ms / {aiMetrics.p95LatencyMs}ms</strong></span>
-            <span>Est. Cost: <strong>{formatInr(aiMetrics.estimatedCostPaise)}</strong></span>
-            <span>
-              Today&apos;s Cap: <strong>{aiMetrics.todayCapUsed}/{aiMetrics.dailyCap}</strong> (
-              {(aiMetrics.todayCapRatio * 100).toFixed(0)}%)
-            </span>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
+              gap: "12px",
+            }}
+          >
+            <div style={{ background: "var(--bg)", border: "1px solid var(--border)", borderRadius: "10px", padding: "12px 14px" }}>
+              <div className="meta" style={{ fontSize: "12px" }}>Requests</div>
+              <div style={{ fontSize: "18px", fontWeight: 700, marginTop: "4px" }}>{aiMetrics.totalRequests}</div>
+            </div>
+            <div style={{ background: "var(--bg)", border: "1px solid var(--border)", borderRadius: "10px", padding: "12px 14px" }}>
+              <div className="meta" style={{ fontSize: "12px" }}>Error rate</div>
+              <div style={{ fontSize: "18px", fontWeight: 700, marginTop: "4px" }}>{(aiMetrics.errorRate * 100).toFixed(1)}%</div>
+            </div>
+            <div style={{ background: "var(--accent-soft)", border: "1px solid var(--accent-border)", borderRadius: "10px", padding: "12px 14px" }}>
+              <div style={{ fontSize: "12px", color: "var(--accent)", fontWeight: 600 }}>Fallback rate</div>
+              <div style={{ fontSize: "18px", fontWeight: 700, marginTop: "4px", color: "var(--accent)" }}>
+                {(aiMetrics.fallbackRate * 100).toFixed(1)}%
+              </div>
+            </div>
+            <div style={{ background: "var(--bg)", border: "1px solid var(--border)", borderRadius: "10px", padding: "12px 14px" }}>
+              <div className="meta" style={{ fontSize: "12px" }}>Clarify rate</div>
+              <div style={{ fontSize: "18px", fontWeight: 700, marginTop: "4px" }}>{(aiMetrics.clarificationRate * 100).toFixed(1)}%</div>
+            </div>
+            <div style={{ background: "var(--bg)", border: "1px solid var(--border)", borderRadius: "10px", padding: "12px 14px" }}>
+              <div className="meta" style={{ fontSize: "12px" }}>p50 / p95</div>
+              <div style={{ fontSize: "16px", fontWeight: 700, marginTop: "4px" }}>{aiMetrics.p50LatencyMs}ms / {aiMetrics.p95LatencyMs}ms</div>
+            </div>
+            <div style={{ background: "var(--bg)", border: "1px solid var(--border)", borderRadius: "10px", padding: "12px 14px" }}>
+              <div className="meta" style={{ fontSize: "12px" }}>Est. Cost</div>
+              <div style={{ fontSize: "18px", fontWeight: 700, marginTop: "4px" }}>{formatInr(aiMetrics.estimatedCostPaise)}</div>
+            </div>
+            <div style={{ background: "var(--bg)", border: "1px solid var(--border)", borderRadius: "10px", padding: "12px 14px" }}>
+              <div className="meta" style={{ fontSize: "12px" }}>Today&apos;s Cap</div>
+              <div style={{ fontSize: "18px", fontWeight: 700, marginTop: "4px" }}>
+                {aiMetrics.todayCapUsed}/{aiMetrics.dailyCap}
+              </div>
+            </div>
           </div>
           {aiMetrics.daily.length > 0 && (
-            <div style={{ overflowX: "auto" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem" }}>
+            <div className="data-table-wrap">
+              <table className="data-table">
                 <thead>
-                  <tr style={{ textAlign: "left", borderBottom: "1px solid var(--border)" }}>
-                    <th style={{ padding: "0.35rem" }}>Date</th>
-                    <th style={{ padding: "0.35rem" }}>Req</th>
-                    <th style={{ padding: "0.35rem" }}>Err+TO</th>
-                    <th style={{ padding: "0.35rem" }}>Fallback</th>
-                    <th style={{ padding: "0.35rem" }}>Clarify</th>
-                    <th style={{ padding: "0.35rem" }}>Est. Cost</th>
+                  <tr>
+                    <th>Date</th>
+                    <th>Req</th>
+                    <th>Err+TO</th>
+                    <th>Fallback</th>
+                    <th>Clarify</th>
+                    <th>Est. Cost</th>
                   </tr>
                 </thead>
                 <tbody>
                   {aiMetrics.daily.map((d) => (
-                    <tr key={d.date} style={{ borderBottom: "1px solid var(--border)" }}>
-                      <td style={{ padding: "0.35rem" }}>{d.date}</td>
-                      <td style={{ padding: "0.35rem" }}>{d.requests}</td>
-                      <td style={{ padding: "0.35rem" }}>{d.errors + d.timeouts}</td>
-                      <td style={{ padding: "0.35rem" }}>{d.fallbacks + d.guardrailBlocks}</td>
-                      <td style={{ padding: "0.35rem" }}>{d.clarifications}</td>
-                      <td style={{ padding: "0.35rem" }}>{formatInr(d.estimatedCostPaise)}</td>
+                    <tr key={d.date}>
+                      <td className="mono" style={{ fontSize: "13px" }}>{d.date}</td>
+                      <td>{d.requests}</td>
+                      <td>{d.errors + d.timeouts}</td>
+                      <td>{d.fallbacks + d.guardrailBlocks}</td>
+                      <td>{d.clarifications}</td>
+                      <td className="mono">{formatInr(d.estimatedCostPaise)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -248,46 +361,54 @@ export function AdminBillingPanel() {
         </section>
       )}
 
-      <section className="card">
-        <h2>Table Bills &amp; Settlement ({bills.length})</h2>
+      <section className="card" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+          <h2>Table Bills &amp; Settlement ({bills.length})</h2>
+          <span className="pill pill-amber">Test Gateway Controls</span>
+        </div>
         {bills.length === 0 ? (
-          <p style={{ color: "var(--muted)" }}>No bills generated yet.</p>
+          <p className="meta">No bills generated yet.</p>
         ) : (
-          <ul style={{ listStyle: "none", display: "grid", gap: "0.75rem", marginTop: "0.75rem" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "16px" }}>
             {bills.map((bill) => (
-              <li
+              <div
                 key={bill.id}
                 style={{
+                  background: "var(--bg)",
                   border: "1px solid var(--border)",
-                  borderRadius: "8px",
-                  padding: "0.75rem",
-                  display: "grid",
-                  gap: "0.5rem",
+                  borderRadius: "10px",
+                  padding: "16px",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "12px",
                 }}
               >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap" }}>
-                  <div>
-                    <strong>Table {bill.tableNumber ?? bill.tableSessionId.slice(0, 8)}</strong> ·{" "}
-                    Subtotal {formatInr(bill.subtotalPaise)} + GST ({(bill.gstRateBps / 100).toFixed(1)}%){" "}
-                    {formatInr(bill.taxPaise)} = <strong>{formatInr(bill.totalPaise)}</strong>
-                  </div>
-                  <span className={`badge ${bill.status === "paid" ? "badge-ok" : ""}`}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                  <strong style={{ fontSize: "16px" }}>
+                    Table {bill.tableNumber ?? bill.tableSessionId.slice(0, 8)}
+                  </strong>
+                  <span className={`pill ${bill.status === "paid" ? "pill-green" : "pill-amber"}`}>
                     {bill.status === "paid" ? `PAID (${bill.paidMethod?.toUpperCase()})` : "OPEN"}
                   </span>
                 </div>
 
+                <div style={{ fontSize: "14px", color: "var(--muted)" }}>
+                  {formatInr(bill.subtotalPaise)} + {(bill.gstRateBps / 100).toFixed(1)}% GST ({formatInr(bill.taxPaise)}) ={" "}
+                  <strong style={{ color: "var(--text)" }}>{formatInr(bill.totalPaise)}</strong>
+                </div>
+
                 {bill.status === "open" && (
-                  <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginTop: "auto" }}>
                     <button
                       type="button"
-                      className="btn btn-primary"
+                      className="btn btn-primary btn-sm btn-full"
                       disabled={busyId === bill.id || bill.hasPendingOnlineAttempt || bill.totalPaise <= 0}
                       onClick={() => void handleVerifyCash(bill)}
                     >
                       Verify Cash Payment
                     </button>
                     {bill.hasPendingOnlineAttempt && (
-                      <span className="badge badge-warn">
+                      <span className="pill pill-danger">
                         Online payment pending (cash &amp; bill edits blocked)
                       </span>
                     )}
@@ -295,22 +416,28 @@ export function AdminBillingPanel() {
                 )}
 
                 {bill.attempts.length > 0 && (
-                  <div style={{ display: "grid", gap: "0.35rem", fontSize: "0.85rem" }}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "8px", borderTop: "1px solid var(--border)", paddingTop: "10px", fontSize: "13px" }}>
                     {bill.attempts.map((attempt) => (
                       <div
                         key={attempt.id}
-                        style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}
+                        style={{ display: "flex", flexDirection: "column", gap: "6px" }}
                       >
-                        <span>
-                          {attempt.method.toUpperCase()} {formatInr(attempt.amountPaise)} —{" "}
-                          <strong>{attempt.status}</strong>
-                          {attempt.failureReason ? ` (${attempt.failureReason})` : ""}
-                        </span>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                          <span>
+                            {attempt.method.toUpperCase()} {formatInr(attempt.amountPaise)}
+                          </span>
+                          <span className={`pill ${attempt.status === "succeeded" ? "pill-green" : attempt.status === "failed" ? "pill-danger" : "pill-amber"}`}>
+                            {attempt.status}
+                          </span>
+                        </div>
+                        {attempt.failureReason && (
+                          <span className="meta" style={{ fontSize: "12px" }}>{attempt.failureReason}</span>
+                        )}
                         {attempt.status === "pending" && attempt.method !== "cash" && (
-                          <>
+                          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                             <button
                               type="button"
-                              className="btn"
+                              className="btn btn-sm"
                               disabled={busyId === attempt.id}
                               onClick={() => void handleReconcile(attempt.id, "succeeded")}
                             >
@@ -318,21 +445,22 @@ export function AdminBillingPanel() {
                             </button>
                             <button
                               type="button"
-                              className="btn"
+                              className="btn btn-sm"
+                              style={{ color: "var(--warn)", borderColor: "#f5b7b1" }}
                               disabled={busyId === attempt.id}
                               onClick={() => void handleReconcile(attempt.id, "failed")}
                             >
                               Simulate Failed (Test)
                             </button>
-                          </>
+                          </div>
                         )}
                       </div>
                     ))}
                   </div>
                 )}
-              </li>
+              </div>
             ))}
-          </ul>
+          </div>
         )}
       </section>
     </div>

@@ -174,164 +174,210 @@ export function AdminTablesPanel() {
     await loadData();
   }
 
-  return (
-    <div style={{ display: "grid", gap: "1rem", marginTop: "1rem" }}>
-      {error && <p className="badge badge-warn">{error}</p>}
-      {notice && <p className="badge badge-ok">{notice}</p>}
+  function tableBadgeClass(t: TableDto) {
+    if (!t.isActive) return "pill pill-neutral";
+    if (t.status === "Occupied") return "pill pill-neutral";
+    if (t.status === "Needs cleaning") return "pill pill-amber";
+    return "pill pill-green";
+  }
 
-      <div className="card">
-        <h2>Outlet Configuration</h2>
-        {loading && !outlet ? (
-          <p>Loading outlet...</p>
-        ) : outlet ? (
-          <form
-            onSubmit={handleUpdateOutlet}
-            style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", alignItems: "center", marginTop: "0.5rem" }}
-          >
-            <input
-              type="text"
-              required
-              value={outletName}
-              onChange={(e) => setOutletName(e.target.value)}
-              placeholder="Outlet name"
-              style={{ padding: "0.5rem", flex: "1 1 220px" }}
-            />
-            <label style={{ display: "flex", alignItems: "center", gap: "0.35rem", fontSize: "0.85rem" }}>
-              <span>GST (bps):</span>
-              <input
-                type="number"
-                min="0"
-                max="2800"
-                value={gstRateBps}
-                onChange={(e) => setGstRateBps(e.target.value)}
-                style={{ padding: "0.45rem", width: "80px" }}
-              />
-              <span style={{ color: "var(--muted)" }}>
-                ({(Number(gstRateBps) / 100).toFixed(1)}% — {outlet.gstNotice})
-              </span>
-            </label>
-            <label style={{ display: "flex", alignItems: "center", gap: "0.35rem", fontSize: "0.85rem" }}>
-              <input
-                type="checkbox"
-                checked={aiChatEnabled}
-                onChange={(e) => setAiChatEnabled(e.target.checked)}
-              />
-              <span>AI Waiter Chat Enabled</span>
-            </label>
-            <label style={{ display: "flex", alignItems: "center", gap: "0.35rem", fontSize: "0.85rem" }}>
-              <span>Timezone:</span>
-              <input
-                type="text"
-                value={timezone}
-                onChange={(e) => setTimezone(e.target.value)}
-                placeholder="Asia/Kolkata"
-                style={{ padding: "0.45rem", width: "140px" }}
-              />
-            </label>
-            <span className="badge badge-ok">
+  function formatStatusLabel(t: TableDto) {
+    if (!t.isActive) return "Deactivated";
+    return t.status;
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
+      {error && <div className="alert alert-error">{error}</div>}
+      {notice && <div className="alert alert-success">{notice}</div>}
+
+      <section className="card" style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap" }}>
+          <h2>Outlet Configuration</h2>
+          {outlet && (
+            <span className="pill pill-green">
               Active Tables: {outlet.activeTableCount}
             </span>
-            <button type="submit" className="btn">
-              Save Outlet
-            </button>
+          )}
+        </div>
+
+        {loading && !outlet ? (
+          <p className="meta">Loading outlet...</p>
+        ) : outlet ? (
+          <form onSubmit={handleUpdateOutlet} style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
+            <div className="grid-2" style={{ gap: "16px" }}>
+              <label className="field">
+                <span className="field-label">Outlet Name</span>
+                <input
+                  className="input"
+                  type="text"
+                  required
+                  value={outletName}
+                  onChange={(e) => setOutletName(e.target.value)}
+                  placeholder="Outlet name"
+                />
+              </label>
+
+              <label className="field">
+                <span className="field-label">Timezone</span>
+                <input
+                  className="input mono"
+                  type="text"
+                  value={timezone}
+                  onChange={(e) => setTimezone(e.target.value)}
+                  placeholder="Asia/Kolkata"
+                  style={{ background: "var(--surface-subtle)" }}
+                />
+              </label>
+
+              <label className="field">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <span className="field-label">GST (bps)</span>
+                  <span className="mono" style={{ fontSize: "12px", color: "var(--primary)", fontWeight: 600 }}>
+                    {gstRateBps || 0} = {(Number(gstRateBps) / 100).toFixed(1)}%
+                  </span>
+                </div>
+                <input
+                  className="input"
+                  type="number"
+                  min="0"
+                  max="2800"
+                  value={gstRateBps}
+                  onChange={(e) => setGstRateBps(e.target.value)}
+                />
+                <span className="meta" style={{ fontSize: "12px" }}>
+                  {outlet.gstNotice || "Enter basis points (0–2800). Applied to dine-in food and beverage bills."}
+                </span>
+              </label>
+
+              <div className="field" style={{ justifyContent: "flex-end" }}>
+                <div className="toggle-row">
+                  <div>
+                    <div style={{ fontSize: "14px", fontWeight: 600 }}>AI Waiter Chat Enabled</div>
+                    <div className="meta" style={{ fontSize: "12px" }}>
+                      Allow guests to ask menu &amp; allergen questions
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={aiChatEnabled}
+                    data-checked={aiChatEnabled ? "true" : "false"}
+                    className="toggle-switch"
+                    onClick={() => setAiChatEnabled((prev) => !prev)}
+                  >
+                    <span className="toggle-knob" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: "flex", justifyContent: "flex-end", borderTop: "1px solid var(--border)", paddingTop: "16px" }}>
+              <button type="submit" className="btn btn-primary">
+                Save Outlet
+              </button>
+            </div>
           </form>
         ) : null}
-      </div>
+      </section>
 
-      <div className="card">
+      <section className="card" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
         <h2>Add Table</h2>
         <form
           onSubmit={handleCreateTable}
-          style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", marginTop: "0.5rem" }}
+          style={{
+            display: "grid",
+            gridTemplateColumns: "1fr 1fr auto",
+            gap: "12px",
+            alignItems: "end",
+          }}
         >
-          <input
-            type="text"
-            required
-            value={tableNumber}
-            onChange={(e) => setTableNumber(e.target.value)}
-            placeholder="Table number (e.g. T1)"
-            style={{ padding: "0.5rem", flex: "1 1 160px" }}
-          />
-          <select
-            value={assignedWaiterId}
-            onChange={(e) => setAssignedWaiterId(e.target.value)}
-            style={{ padding: "0.5rem", flex: "1 1 200px" }}
-          >
-            <option value="">Unassigned waiter</option>
-            {waiters.map((w) => (
-              <option key={w.id} value={w.id}>
-                {w.displayName} ({w.email})
-              </option>
-            ))}
-          </select>
-          <button type="submit" className="btn">
+          <label className="field">
+            <span className="field-label">Table Number</span>
+            <input
+              className="input"
+              type="text"
+              required
+              value={tableNumber}
+              onChange={(e) => setTableNumber(e.target.value)}
+              placeholder="T1"
+            />
+          </label>
+          <label className="field">
+            <span className="field-label">Assigned Waiter</span>
+            <select
+              className="select"
+              value={assignedWaiterId}
+              onChange={(e) => setAssignedWaiterId(e.target.value)}
+            >
+              <option value="">Unassigned waiter</option>
+              {waiters.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.displayName} ({w.email})
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="submit" className="btn btn-primary" style={{ height: "44px" }}>
             Add Table
           </button>
         </form>
-      </div>
+      </section>
 
-      <div className="card">
-        <h2>Tables &amp; QR Management ({tables.length})</h2>
+      <section className="card" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" }}>
+          <h2>Tables &amp; QR Management</h2>
+          <span className="meta">{tables.length} tables</span>
+        </div>
+
         {loading ? (
-          <p>Loading tables...</p>
+          <p className="meta">Loading tables...</p>
         ) : tables.length === 0 ? (
-          <p style={{ color: "var(--muted)", marginTop: "0.5rem" }}>
+          <p className="meta">
             No tables configured yet. Add your first table above.
           </p>
         ) : (
-          <ul style={{ listStyle: "none", display: "grid", gap: "0.75rem", marginTop: "0.75rem" }}>
+          <div className="grid-2" style={{ gap: "16px" }}>
             {tables.map((t) => (
-              <li
+              <div
                 key={t.id}
                 style={{
+                  background: "var(--bg)",
                   border: "1px solid var(--border)",
-                  borderRadius: "8px",
-                  padding: "0.75rem",
-                  display: "grid",
-                  gap: "0.5rem",
-                  opacity: t.isActive ? 1 : 0.65,
+                  borderRadius: "10px",
+                  padding: "16px",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "12px",
+                  opacity: t.isActive ? 1 : 0.72,
                 }}
               >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
-                  <div>
-                    <strong>Table {t.tableNumber}</strong>{" "}
-                    <span className={`badge ${t.isActive ? "badge-ok" : "badge-warn"}`}>
-                      {t.isActive ? t.status : "Deactivated"}
-                    </span>
-                  </div>
-                  <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-                    {t.isActive && (
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => handleRegenerateQr(t)}
-                      >
-                        Regenerate QR
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => handleToggleActive(t)}
-                    >
-                      {t.isActive ? "Deactivate" : "Reactivate"}
-                    </button>
-                  </div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                  <strong style={{ fontSize: "16px" }}>{t.tableNumber}</strong>
+                  <span className={tableBadgeClass(t)}>
+                    {formatStatusLabel(t)}
+                  </span>
                 </div>
 
-                <div style={{ fontSize: "0.85rem", color: "var(--muted)", wordBreak: "break-all" }}>
-                  QR Join Path: <code>/join?table={t.qrToken}</code>
+                <div className="meta" style={{ fontSize: "12px", wordBreak: "break-all" }}>
+                  QR Join Path:{" "}
+                  <code className="mono" style={{ color: "var(--text)" }}>
+                    /join?table={t.qrToken}
+                  </code>
                 </div>
 
                 {t.isActive && (
-                  <label style={{ display: "flex", gap: "0.5rem", alignItems: "center", fontSize: "0.9rem" }}>
-                    <span>Assigned Waiter:</span>
+                  <label className="field">
+                    <span style={{ fontSize: "12px", fontWeight: 600, color: "var(--muted)" }}>
+                      Assigned Waiter
+                    </span>
                     <select
+                      className="select"
                       value={t.assignedWaiterId ?? ""}
                       onChange={(e) => void handleAssignWaiter(t.id, e.target.value)}
-                      style={{ padding: "0.35rem" }}
+                      style={{ padding: "8px 12px", fontSize: "14px" }}
                     >
-                      <option value="">Unassigned</option>
+                      <option value="">Unassigned waiter</option>
                       {waiters.map((w) => (
                         <option key={w.id} value={w.id}>
                           {w.displayName}
@@ -340,11 +386,31 @@ export function AdminTablesPanel() {
                     </select>
                   </label>
                 )}
-              </li>
+
+                <div style={{ display: "flex", gap: "8px", marginTop: "auto" }}>
+                  {t.isActive && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ flex: 1 }}
+                      onClick={() => handleRegenerateQr(t)}
+                    >
+                      Regenerate QR
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={`btn btn-sm${!t.isActive ? " btn-primary" : ""}`}
+                    onClick={() => handleToggleActive(t)}
+                  >
+                    {t.isActive ? "Deactivate" : "Reactivate"}
+                  </button>
+                </div>
+              </div>
             ))}
-          </ul>
+          </div>
         )}
-      </div>
+      </section>
     </div>
   );
 }

@@ -61,65 +61,67 @@ export function AdminOrdersCancelPanel() {
   }
 
   return (
-    <div style={{ display: "grid", gap: "1rem" }}>
+    <section className="card" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+      <h2>Orders &amp; Cancellations ({orders.length})</h2>
       <ConnectionStatusBanner state={realtimeState} />
-      {error && <p className="badge badge-warn">{error}</p>}
-      {notice && <p className="badge badge-ok">{notice}</p>}
+      {error && <div className="alert alert-error">{error}</div>}
+      {notice && <div className="alert alert-success">{notice}</div>}
 
-      <div className="card">
-        <h2>Orders &amp; Cancellations ({orders.length})</h2>
-        {loading ? (
-          <p>Loading orders...</p>
-        ) : orders.length === 0 ? (
-          <p style={{ color: "var(--muted)" }}>No active session orders.</p>
-        ) : (
-          <ul style={{ listStyle: "none", display: "grid", gap: "0.75rem", marginTop: "0.75rem" }}>
-            {orders.map((order) => (
-              <li
-                key={order.id}
-                style={{
-                  border: "1px solid var(--border)",
-                  borderRadius: "8px",
-                  padding: "0.75rem",
-                  display: "grid",
-                  gap: "0.5rem",
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap" }}>
-                  <div>
-                    <strong>Table {order.tableNumber}</strong> · Order #{order.id.slice(0, 8)} · ₹
-                    {(order.totalPaise / 100).toFixed(2)}
-                  </div>
-                  <span className={`badge ${order.status === "Cancelled" ? "badge-warn" : "badge-ok"}`}>
-                    {order.status}
-                  </span>
+      {loading ? (
+        <p className="meta">Loading orders...</p>
+      ) : orders.length === 0 ? (
+        <p className="meta">No active session orders.</p>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+          {orders.map((order) => (
+            <div
+              key={order.id}
+              style={{
+                background: "var(--bg)",
+                border: "1px solid var(--border)",
+                borderRadius: "10px",
+                padding: "14px 16px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "10px",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+                <div style={{ fontSize: "14px" }}>
+                  <strong>Table {order.tableNumber}</strong> ·{" "}
+                  <span className="mono">Order #{order.id.slice(0, 8)}</span> ·{" "}
+                  <strong>₹{(order.totalPaise / 100).toFixed(2)}</strong>
                 </div>
+                <span className={`pill ${order.status === "Cancelled" ? "pill-danger" : "pill-green"}`}>
+                  {order.status}
+                </span>
+              </div>
 
-                {order.status !== "Cancelled" && (
-                  <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-                    <input
-                      type="text"
-                      value={reasons[order.id] ?? ""}
-                      onChange={(e) =>
-                        setReasons((prev) => ({ ...prev, [order.id]: e.target.value }))
-                      }
-                      placeholder="Cancellation reason (required)"
-                      style={{ padding: "0.4rem", flex: "1 1 220px" }}
-                    />
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => void handleCancel(order)}
-                    >
-                      Cancel Order (Admin)
-                    </button>
-                  </div>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    </div>
+              {order.status !== "Cancelled" && (
+                <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                  <input
+                    className="input"
+                    type="text"
+                    value={reasons[order.id] ?? ""}
+                    onChange={(e) =>
+                      setReasons((prev) => ({ ...prev, [order.id]: e.target.value }))
+                    }
+                    placeholder="Cancellation reason (required)"
+                    style={{ flex: "1 1 220px", padding: "8px 12px", fontSize: "14px" }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    onClick={() => void handleCancel(order)}
+                  >
+                    Cancel Order (Admin)
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }

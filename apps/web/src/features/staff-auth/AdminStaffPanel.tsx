@@ -76,68 +76,108 @@ export function AdminStaffPanel() {
   }
 
   return (
-    <div style={{ display: "grid", gap: "1rem" }}>
-      <div className="card">
+    <div style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
+      <section className="card" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
         <h2>Provision Staff Member</h2>
-        {error && <p className="badge badge-warn" style={{ marginBottom: "0.75rem" }}>{error}</p>}
-        <form onSubmit={handleCreate} style={{ display: "grid", gap: "0.75rem", marginTop: "0.5rem" }}>
-          <input
-            type="email"
-            required
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="Email address"
-            style={{ padding: "0.5rem" }}
-          />
-          <input
-            type="text"
-            required
-            value={displayName}
-            onChange={(e) => setDisplayName(e.target.value)}
-            placeholder="Display name"
-            style={{ padding: "0.5rem" }}
-          />
-          <select
-            value={role}
-            onChange={(e) => setRole(e.target.value as StaffRole)}
-            style={{ padding: "0.5rem" }}
-          >
-            <option value="waiter">Waiter</option>
-            <option value="kitchen">Kitchen</option>
-            <option value="admin">Admin</option>
-          </select>
-          <button type="submit" className="btn">
+        {error && <div className="alert alert-error">{error}</div>}
+        <form
+          onSubmit={handleCreate}
+          style={{
+            display: "grid",
+            gridTemplateColumns: "1.2fr 1fr 0.8fr auto",
+            gap: "12px",
+            alignItems: "end",
+          }}
+        >
+          <label className="field">
+            <span className="field-label">Email</span>
+            <input
+              className="input"
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="staff@restaurant.example"
+            />
+          </label>
+          <label className="field">
+            <span className="field-label">Display Name</span>
+            <input
+              className="input"
+              type="text"
+              required
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              placeholder="Kabir Sharma"
+            />
+          </label>
+          <label className="field">
+            <span className="field-label">Role</span>
+            <select
+              className="select"
+              value={role}
+              onChange={(e) => setRole(e.target.value as StaffRole)}
+            >
+              <option value="waiter">Waiter</option>
+              <option value="kitchen">Kitchen</option>
+              <option value="admin">Admin</option>
+            </select>
+          </label>
+          <button type="submit" className="btn btn-primary" style={{ height: "44px" }}>
             Add Staff Account
           </button>
         </form>
-      </div>
+      </section>
 
-      <div className="card">
+      <section className="card" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
         <h2>Staff Directory</h2>
         {loading ? (
           <p className="meta">Loading...</p>
         ) : (
-          <ul className="list">
-            {staff.map((m) => (
-              <li key={m.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span>
-                  <strong>{m.displayName}</strong> ({m.role}) — {m.email} ·{" "}
-                  {m.isActive ? "Active" : "Deactivated"}
-                </span>
-                {m.isActive && (
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => void handleDeactivate(m.id)}
-                  >
-                    Deactivate
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
+          <div className="data-table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Role</th>
+                  <th>Email</th>
+                  <th>Status</th>
+                  <th style={{ textAlign: "right" }}>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {staff.map((m) => (
+                  <tr key={m.id}>
+                    <td style={{ fontWeight: 500 }}>{m.displayName}</td>
+                    <td style={{ textTransform: "capitalize", color: "var(--muted)" }}>{m.role}</td>
+                    <td className="mono" style={{ fontSize: "13px", color: "var(--muted)" }}>
+                      {m.email}
+                    </td>
+                    <td>
+                      <span className={`pill ${m.isActive ? "pill-green" : "pill-neutral"}`}>
+                        {m.isActive ? "Active" : "Deactivated"}
+                      </span>
+                    </td>
+                    <td style={{ textAlign: "right" }}>
+                      {m.isActive ? (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => void handleDeactivate(m.id)}
+                        >
+                          Deactivate
+                        </button>
+                      ) : (
+                        <span className="meta">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
-      </div>
+      </section>
     </div>
   );
 }

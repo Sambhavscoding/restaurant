@@ -1,13 +1,13 @@
+import { WaiterShell } from "@/components/WaiterShell";
 import { WaiterTablesPanel } from "@/features/waiter/WaiterTablesPanel";
 
 export default function WaiterPage() {
   return (
-    <main className="container">
-      <header className="header">
-        <h1>Waiter — Tables &amp; Sessions</h1>
-        <p>Seat guests, share 4-digit table codes, handle lockout alerts, move tables, and mark tables clean.</p>
-      </header>
+    <WaiterShell
+      title="My Tables"
+      subtitle="Seat guests, share table codes, handle lockouts, and mark tables clean"
+    >
       <WaiterTablesPanel />
-    </main>
+    </WaiterShell>
   );
 }

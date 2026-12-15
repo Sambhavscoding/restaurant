@@ -1,16 +1,25 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
+import Link from "next/link";
+import {
+  AlertCircle,
+  CheckCircle2,
+  FlaskConical,
+} from "lucide-react";
 import { API_PATHS, type StaffSessionDto } from "@restaurant/shared";
 
 export function StaffLoginForm() {
   const [step, setStep] = useState<"email" | "otp" | "done">("email");
   const [email, setEmail] = useState("");
-  const [code, setCode] = useState("");
+  const [digits, setDigits] = useState<string[]>(["", "", "", "", "", ""]);
   const [session, setSession] = useState<StaffSessionDto | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
+
+  const code = digits.join("");
 
   async function handleRequestOtp(e: FormEvent) {
     e.preventDefault();
@@ -31,7 +40,8 @@ export function StaffLoginForm() {
       if (!res.ok) {
         throw new Error(data?.error?.message ?? "Failed to request code");
       }
-      setMessage(data.message);
+      setMessage(data.message ?? "Code sent to your work email");
+      setDigits(["", "", "", "", "", ""]);
       setStep("otp");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Request failed");
@@ -42,6 +52,10 @@ export function StaffLoginForm() {
 
   async function handleVerifyOtp(e: FormEvent) {
     e.preventDefault();
+    if (code.length !== 6) {
+      setError("Please enter all 6 digits.");
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -74,81 +88,227 @@ export function StaffLoginForm() {
       credentials: "include",
     });
     setSession(null);
-    setCode("");
+    setDigits(["", "", "", "", "", ""]);
+    setMessage(null);
+    setError(null);
     setStep("email");
   }
 
+  function handleDigitChange(index: number, value: string) {
+    const cleaned = value.replace(/\D/g, "");
+    if (!cleaned) {
+      const next = [...digits];
+      next[index] = "";
+      setDigits(next);
+      return;
+    }
+    if (cleaned.length > 1) {
+      const chars = cleaned.slice(0, 6).split("");
+      const next = ["", "", "", "", "", ""];
+      chars.forEach((ch, idx) => {
+        next[idx] = ch;
+      });
+      setDigits(next);
+      const focusIdx = Math.min(chars.length, 5);
+      inputRefs.current[focusIdx]?.focus();
+      return;
+    }
+    const next = [...digits];
+    next[index] = cleaned;
+    setDigits(next);
+    if (index < 5) {
+      inputRefs.current[index + 1]?.focus();
+    }
+  }
+
+  function handleDigitKeyDown(index: number, e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "Backspace" && !digits[index] && index > 0) {
+      inputRefs.current[index - 1]?.focus();
+    }
+  }
+
   if (step === "done" && session) {
+    const primaryDestination =
+      session.role === "admin"
+        ? { href: "/admin/setup", label: "Admin Staff Setup" }
+        : session.role === "kitchen"
+          ? { href: "/kitchen", label: "Open Kitchen Queue" }
+          : { href: "/waiter", label: "Open My Tables" };
+
     return (
-      <div className="card">
-        <h2>Signed In ({session.role})</h2>
-        <p className="meta">
-          {session.displayName} · {session.email}
-        </p>
-        <div style={{ marginTop: "1rem", display: "flex", gap: "0.75rem" }}>
-          {session.role === "admin" && (
-            <a className="btn" href="/admin/setup">
-              Admin Staff Setup
-            </a>
-          )}
-          <button type="button" className="btn" onClick={() => void handleLogout()}>
+      <article className="auth-card">
+        <div style={{ display: "flex", flexDirection: "column", gap: "16px", alignItems: "flex-start" }}>
+          <span className="pill pill-amber">
+            <FlaskConical size={14} />
+            Test mode
+          </span>
+
+          <div
+            style={{
+              width: "48px",
+              height: "48px",
+              borderRadius: "9999px",
+              background: "var(--primary-soft)",
+              color: "var(--primary)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <CheckCircle2 size={26} />
+          </div>
+
+          <div>
+            <h1
+              style={{
+                fontSize: "28px",
+                fontWeight: 700,
+                letterSpacing: "-0.35px",
+                lineHeight: "36px",
+              }}
+            >
+              Signed In ({session.role})
+            </h1>
+            <p className="meta" style={{ fontSize: "14px", marginTop: "4px" }}>
+              {session.displayName} · {session.email}
+            </p>
+          </div>
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+          <Link href={primaryDestination.href} className="btn btn-primary btn-lg btn-full">
+            {primaryDestination.label}
+          </Link>
+          <button
+            type="button"
+            className="btn btn-lg btn-full"
+            onClick={() => void handleLogout()}
+          >
             Sign Out
           </button>
         </div>
-      </div>
+      </article>
     );
   }
 
   return (
-    <div className="card">
-      <h2>Staff Sign-In</h2>
-      <p className="meta" style={{ marginBottom: "1rem" }}>
-        Owner-provisioned accounts only. No public staff registration.
-      </p>
+    <article className="auth-card">
+      <div style={{ display: "flex", flexDirection: "column", gap: "8px", alignItems: "flex-start" }}>
+        <span className="pill pill-amber">
+          <FlaskConical size={14} />
+          Test mode
+        </span>
+        <h1
+          style={{
+            fontSize: "28px",
+            fontWeight: 700,
+            letterSpacing: "-0.35px",
+            lineHeight: "36px",
+          }}
+        >
+          Staff Sign-In
+        </h1>
+        <p style={{ fontSize: "14px", lineHeight: "20px", color: "var(--muted)" }}>
+          Owner-provisioned accounts only. No public staff registration.
+        </p>
+      </div>
 
-      {error && <p className="badge badge-warn" style={{ marginBottom: "0.75rem" }}>{error}</p>}
-      {message && <p className="badge badge-ok" style={{ marginBottom: "0.75rem" }}>{message}</p>}
+      <div style={{ minHeight: "44px", display: "flex", alignItems: "center" }}>
+        {error ? (
+          <div className="alert alert-error" style={{ width: "100%" }}>
+            <AlertCircle size={16} style={{ flexShrink: 0 }} />
+            <span>{error}</span>
+          </div>
+        ) : message ? (
+          <div className="alert alert-success" style={{ width: "100%" }}>
+            <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
+            <span>{message}</span>
+          </div>
+        ) : null}
+      </div>
 
       {step === "email" ? (
-        <form onSubmit={handleRequestOtp} style={{ display: "grid", gap: "0.75rem" }}>
-          <label>
-            Work Email
+        <form
+          onSubmit={handleRequestOtp}
+          style={{ display: "flex", flexDirection: "column", gap: "20px" }}
+        >
+          <label className="field">
+            <span className="field-label">Work Email</span>
             <input
+              className="input"
               type="email"
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="staff@restaurant.example"
-              style={{ width: "100%", padding: "0.5rem", marginTop: "0.25rem" }}
+              style={{ minHeight: "48px" }}
             />
           </label>
-          <button type="submit" className="btn" disabled={loading}>
+          <button
+            type="submit"
+            className="btn btn-primary btn-lg btn-full"
+            disabled={loading}
+          >
             {loading ? "Sending..." : "Send 6-Digit Code"}
           </button>
         </form>
       ) : (
-        <form onSubmit={handleVerifyOtp} style={{ display: "grid", gap: "0.75rem" }}>
-          <label>
-            6-Digit Email Code
-            <input
-              type="text"
-              inputMode="numeric"
-              pattern="\d{6}"
-              required
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-              placeholder="123456"
-              style={{ width: "100%", padding: "0.5rem", marginTop: "0.25rem" }}
-            />
-          </label>
-          <div style={{ display: "flex", gap: "0.5rem" }}>
-            <button type="submit" className="btn" disabled={loading}>
+        <form
+          onSubmit={handleVerifyOtp}
+          style={{ display: "flex", flexDirection: "column", gap: "20px" }}
+        >
+          <div className="field">
+            <span className="field-label">6-Digit Email Code</span>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(6, minmax(0, 1fr))",
+                gap: "8px",
+              }}
+            >
+              {digits.map((digit, idx) => (
+                <input
+                  key={idx}
+                  ref={(el) => {
+                    inputRefs.current[idx] = el;
+                  }}
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  aria-label={`Digit ${idx + 1}`}
+                  value={digit}
+                  onChange={(e) => handleDigitChange(idx, e.target.value)}
+                  onKeyDown={(e) => handleDigitKeyDown(idx, e)}
+                  className="input mono"
+                  style={{
+                    minHeight: "48px",
+                    textAlign: "center",
+                    fontSize: "18px",
+                    fontWeight: 600,
+                    padding: "10px 4px",
+                    borderColor: error ? "var(--warn)" : undefined,
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+            <button
+              type="submit"
+              className="btn btn-primary btn-lg btn-full"
+              disabled={loading}
+            >
               {loading ? "Verifying..." : "Verify & Sign In"}
             </button>
             <button
               type="button"
-              className="btn"
-              onClick={() => setStep("email")}
+              className="btn btn-lg btn-full"
+              onClick={() => {
+                setError(null);
+                setMessage(null);
+                setStep("email");
+              }}
               disabled={loading}
             >
               Change Email
@@ -156,6 +316,6 @@ export function StaffLoginForm() {
           </div>
         </form>
       )}
-    </div>
+    </article>
   );
 }

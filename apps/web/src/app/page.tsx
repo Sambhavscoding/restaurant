@@ -1,85 +1,225 @@
 import Link from "next/link";
+import {
+  ArrowRight,
+  Banknote,
+  Bell,
+  BookOpen,
+  CookingPot,
+  FlaskConical,
+  IdCard,
+  LayoutGrid,
+  MessageSquare,
+  QrCode,
+  Receipt,
+  RotateCcw,
+  ShieldAlert,
+  ShoppingBag,
+  SlidersHorizontal,
+  Tag,
+  UtensilsCrossed,
+} from "lucide-react";
 import { PrototypeHealthCard } from "@/components/PrototypeHealthCard";
 import { getWebEnvConfig } from "@/lib/env";
+
+const GATES = [
+  "Payment gateway",
+  "AI provider",
+  "Live hosting",
+  "Loyalty terms",
+];
+
+const SURFACE_GROUPS = [
+  {
+    title: "Guest QR Ordering",
+    countLabel: "6 screens",
+    items: [
+      { label: "Join Table", href: "/join", Icon: QrCode },
+      { label: "Menu", href: "/table/menu", Icon: UtensilsCrossed },
+      { label: "AI Menu Chat", href: "/table/chat", Icon: MessageSquare },
+      { label: "Cart", href: "/table/cart", Icon: ShoppingBag },
+      { label: "Orders & Bill", href: "/table/orders", Icon: Receipt },
+      { label: "Loyalty Card", href: "/loyalty", Icon: Tag },
+    ],
+  },
+  {
+    title: "Staff & Waiter Operations",
+    countLabel: "3 screens",
+    items: [
+      { label: "Staff Sign-In", href: "/staff/login", Icon: IdCard },
+      { label: "Tables & Sessions", href: "/waiter", Icon: LayoutGrid },
+      { label: "Orders & Requests", href: "/waiter/orders", Icon: Bell },
+    ],
+  },
+  {
+    title: "Shared Kitchen Screen",
+    countLabel: "2 screens",
+    items: [
+      { label: "Kitchen Queue", href: "/kitchen", Icon: CookingPot },
+      {
+        label: "Allergens & Sold Out",
+        href: "/kitchen/allergens",
+        Icon: ShieldAlert,
+      },
+    ],
+  },
+  {
+    title: "Admin & Billing",
+    countLabel: "4 screens",
+    items: [
+      { label: "Setup", href: "/admin/setup", Icon: SlidersHorizontal },
+      { label: "Menu", href: "/admin/menu", Icon: BookOpen },
+      { label: "Billing & Reports", href: "/admin/billing", Icon: Banknote },
+      { label: "Recovery", href: "/admin/recovery", Icon: RotateCcw },
+    ],
+  },
+];
 
 export default function HomePage() {
   const envConfig = getWebEnvConfig();
 
   return (
-    <main className="container">
-      <div className="banner">
-        PITCH PROTOTYPE · Data Mode: {envConfig.dataMode.toUpperCase()} ·
-        Payments: {envConfig.paymentMode.toUpperCase()} · No live charges or
-        production host selected
+    <div style={{ minHeight: "100vh", background: "var(--bg)" }}>
+      <div className="top-test-banner" role="region" aria-label="Test mode notice">
+        <FlaskConical size={15} />
+        <span>
+          PITCH PROTOTYPE · Data Mode: {envConfig.dataMode.toUpperCase()} ·
+          Payments: {envConfig.paymentMode.toUpperCase()} · No live charges or
+          production host selected
+        </span>
       </div>
 
-      <header className="header">
-        <h1>Restaurant QR Ordering &amp; Loyalty</h1>
-        <p>
-          Single-outlet dine-in prototype (15–20 tables). Built as a Next.js
-          frontend on Vercel with a same-origin <code>/api/*</code> rewrite to a
-          modular TypeScript API on Render.
-        </p>
-      </header>
+      <main className="app-container">
+        <header className="page-header">
+          <div>
+            <h1>Restaurant QR Ordering &amp; Loyalty</h1>
+            <p>Single-outlet dine-in prototype for 15–20 tables</p>
+          </div>
+        </header>
 
-      <section className="grid">
-        <PrototypeHealthCard />
+        <section className="grid-2" style={{ marginBottom: "40px" }}>
+          <PrototypeHealthCard />
 
-        <div className="card">
-          <h2>Open Prototype Gates</h2>
-          <ul className="list">
-            <li>
-              <strong>Payment gateway:</strong> Owner approval pending
-              (Razorpay Checkout vs dynamic UPI QR).
-            </li>
-            <li>
-              <strong>AI provider:</strong> Post-pitch benchmark &amp; retention
-              terms check.
-            </li>
-            <li>
-              <strong>Live hosting:</strong> Post-pitch selection (prototype
-              uses Vercel &amp; Render default domains).
-            </li>
-            <li>
-              <strong>Loyalty terms:</strong> Minimum bill, rewards, and expiry
-              remain open post-pitch.
-            </li>
-          </ul>
-        </div>
-      </section>
+          <article className="card" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+            <div>
+              <h2>Open Prototype Gates</h2>
+              <p className="card-subtitle">
+                Decisions required before production rollout
+              </p>
+            </div>
+            <div>
+              {GATES.map((gate, idx) => (
+                <div
+                  key={gate}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    padding: "10px 0",
+                    borderTop: idx === 0 ? "none" : "1px solid var(--border)",
+                  }}
+                >
+                  <span style={{ fontSize: "14px", color: "var(--text)" }}>
+                    {gate}
+                  </span>
+                  <span className="pill pill-amber">Open</span>
+                </div>
+              ))}
+            </div>
+          </article>
+        </section>
 
-      <section className="card">
-        <h2>Prototype Surfaces</h2>
-        <ul className="list">
-          <li>
-            <strong>Guest QR Ordering:</strong>{" "}
-            <Link href="/join">QR Join (/join)</Link> ·{" "}
-            <Link href="/table/menu">Tap Menu (/table/menu)</Link> ·{" "}
-            <Link href="/table/chat">AI Chat (/table/chat)</Link> ·{" "}
-            <Link href="/table/cart">Cart (/table/cart)</Link> ·{" "}
-            <Link href="/table/orders">Orders &amp; Bill (/table/orders)</Link> ·{" "}
-            <Link href="/loyalty">Loyalty Card (/loyalty)</Link>
-          </li>
-          <li>
-            <strong>Staff &amp; Waiter Operations:</strong>{" "}
-            <Link href="/staff/login">Staff Login (/staff/login)</Link> ·{" "}
-            <Link href="/waiter">Waiter Tables (/waiter)</Link> ·{" "}
-            <Link href="/waiter/orders">Waiter Orders (/waiter/orders)</Link>
-          </li>
-          <li>
-            <strong>Shared Kitchen Screen:</strong>{" "}
-            <Link href="/kitchen">Kitchen Queue (/kitchen)</Link> ·{" "}
-            <Link href="/kitchen/allergens">Allergens &amp; 86 (/kitchen/allergens)</Link>
-          </li>
-          <li>
-            <strong>Admin &amp; Billing:</strong>{" "}
-            <Link href="/admin/setup">Setup (/admin/setup)</Link> ·{" "}
-            <Link href="/admin/menu">Menu Admin (/admin/menu)</Link> ·{" "}
-            <Link href="/admin/billing">Billing &amp; Reports (/admin/billing)</Link> ·{" "}
-            <Link href="/admin/recovery">Recovery &amp; Audit (/admin/recovery)</Link>
-          </li>
-        </ul>
-      </section>
-    </main>
+        <section style={{ display: "flex", flexDirection: "column", gap: "28px" }}>
+          <div>
+            <h2
+              style={{
+                fontSize: "26px",
+                fontWeight: 700,
+                letterSpacing: "-0.35px",
+                lineHeight: "34px",
+              }}
+            >
+              Prototype Surfaces
+            </h2>
+            <p className="meta" style={{ fontSize: "14px", marginTop: "4px" }}>
+              Select any screen below to inspect the end-to-end guest, floor,
+              kitchen, and operator flows.
+            </p>
+          </div>
+
+          {SURFACE_GROUPS.map((group) => (
+            <div
+              key={group.title}
+              style={{ display: "flex", flexDirection: "column", gap: "14px" }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                }}
+              >
+                <h3
+                  style={{
+                    fontSize: "18px",
+                    fontWeight: 600,
+                    letterSpacing: "-0.2px",
+                  }}
+                >
+                  {group.title}
+                </h3>
+                <span className="pill pill-neutral">{group.countLabel}</span>
+              </div>
+
+              <div className="surface-grid">
+                {group.items.map(({ label, href, Icon }) => (
+                  <Link key={href} href={href} className="surface-link-card">
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "14px",
+                        minWidth: 0,
+                      }}
+                    >
+                      <div className="surface-icon-box">
+                        <Icon size={20} strokeWidth={1.85} />
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <div
+                          style={{
+                            fontSize: "15px",
+                            fontWeight: 600,
+                            letterSpacing: "-0.1px",
+                            lineHeight: "22px",
+                            color: "var(--text)",
+                          }}
+                        >
+                          {label}
+                        </div>
+                        <div
+                          className="mono"
+                          style={{
+                            fontSize: "12px",
+                            fontWeight: 500,
+                            lineHeight: "16px",
+                            color: "var(--muted)",
+                          }}
+                        >
+                          {href}
+                        </div>
+                      </div>
+                    </div>
+                    <ArrowRight
+                      size={18}
+                      style={{ color: "var(--muted)", flexShrink: 0 }}
+                    />
+                  </Link>
+                ))}
+              </div>
+            </div>
+          ))}
+        </section>
+      </main>
+    </div>
   );
 }

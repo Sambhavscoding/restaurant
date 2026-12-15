@@ -119,28 +119,19 @@ export function TableOrdersPanel() {
   }
 
   return (
-    <div style={{ display: "grid", gap: "1rem" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
       <ConnectionStatusBanner state={realtimeState} />
-      <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-        <Link href="/table/menu" className="btn">
-          &larr; Menu (Add-ons)
-        </Link>
-        <Link href="/table/cart" className="btn">
-          Cart
-        </Link>
-      </div>
+      {error && <div className="alert alert-error">{error}</div>}
+      {notice && <div className="alert alert-success">{notice}</div>}
 
-      {error && <p className="badge badge-warn">{error}</p>}
-      {notice && <p className="badge badge-ok">{notice}</p>}
-
-      <div className="card" style={{ display: "grid", gap: "0.6rem" }}>
-        <h2>Quick Table Service</h2>
-        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+      <section className="card-compact" style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+        <h2 style={{ fontSize: "16px", fontWeight: 700 }}>Quick Table Service</h2>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "8px" }}>
           {REQUEST_LABELS.map((r) => (
             <button
               key={r.type}
               type="button"
-              className="btn"
+              className="btn btn-sm"
               onClick={() => void handleServiceRequest(r.type)}
             >
               {r.label}
@@ -148,7 +139,7 @@ export function TableOrdersPanel() {
           ))}
         </div>
         {requests.length > 0 && (
-          <div style={{ fontSize: "0.85rem", color: "var(--muted)" }}>
+          <div className="meta" style={{ fontSize: "12px" }}>
             Recent requests:{" "}
             {requests
               .slice(0, 3)
@@ -156,109 +147,125 @@ export function TableOrdersPanel() {
               .join(" · ")}
           </div>
         )}
-      </div>
+      </section>
 
       {bill && (
-        <div className="card" style={{ display: "grid", gap: "0.6rem" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap" }}>
-            <h2>Table Bill</h2>
-            <span className={`badge ${bill.status === "paid" ? "badge-ok" : ""}`}>
+        <section className="card-compact" style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+            <h2 style={{ fontSize: "16px", fontWeight: 700 }}>Table Bill</h2>
+            <span className={`pill ${bill.status === "paid" ? "pill-green" : "pill-amber"}`}>
               {bill.status === "paid" ? `PAID (${bill.paidMethod?.toUpperCase()})` : "OPEN"}
             </span>
           </div>
-          <p>
-            Subtotal: ₹{(bill.subtotalPaise / 100).toFixed(2)} · GST ({(bill.gstRateBps / 100).toFixed(1)}%{" "}
-            <em>{bill.gstNotice}</em>): ₹{(bill.taxPaise / 100).toFixed(2)} ·{" "}
-            <strong>Total: ₹{(bill.totalPaise / 100).toFixed(2)}</strong>
-          </p>
-          <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap", fontSize: "0.9rem" }}>
-            <label htmlFor="split-count">Equal split (display only):</label>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "14px", background: "var(--bg)", padding: "12px", borderRadius: "10px", border: "1px solid var(--border)" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", color: "var(--muted)" }}>
+              <span>Subtotal</span>
+              <span className="mono">₹{(bill.subtotalPaise / 100).toFixed(2)}</span>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", color: "var(--muted)" }}>
+              <span>GST ({(bill.gstRateBps / 100).toFixed(1)}% · {bill.gstNotice})</span>
+              <span className="mono">₹{(bill.taxPaise / 100).toFixed(2)}</span>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, fontSize: "16px", borderTop: "1px solid var(--border)", paddingTop: "8px", marginTop: "2px" }}>
+              <span>Total</span>
+              <span className="mono">₹{(bill.totalPaise / 100).toFixed(2)}</span>
+            </div>
+          </div>
+
+          <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap", fontSize: "13px" }}>
+            <label htmlFor="split-count" className="meta">Equal split:</label>
             <input
               id="split-count"
+              className="input mono"
               type="number"
               min={1}
               max={20}
               value={splitCount}
               onChange={(e) => setSplitCount(Math.max(1, Math.min(20, Number(e.target.value) || 1)))}
-              style={{ width: "4rem", padding: "0.25rem" }}
+              style={{ width: "68px", padding: "5px 8px", fontSize: "13px" }}
             />
-            <span>
-              ≈ ₹{(Math.ceil(bill.totalPaise / splitCount) / 100).toFixed(2)} per person
+            <span className="mono" style={{ fontWeight: 600 }}>
+              ≈ ₹{(Math.ceil(bill.totalPaise / splitCount) / 100).toFixed(2)} / person
             </span>
           </div>
+
           {bill.status === "open" && bill.totalPaise > 0 && !bill.hasPendingOnlineAttempt && (
-            <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
               <button
                 type="button"
-                className="btn btn-primary"
+                className="btn btn-primary btn-sm"
                 onClick={() => void handleStartOnlinePayment("upi")}
               >
-                Pay Full Bill via UPI (Test)
+                Pay via UPI (Test)
               </button>
               <button
                 type="button"
-                className="btn"
+                className="btn btn-sm"
                 onClick={() => void handleStartOnlinePayment("card")}
               >
-                Pay Full Bill via Card (Test)
+                Pay via Card (Test)
               </button>
             </div>
           )}
+
           {bill.hasPendingOnlineAttempt && (
-            <p className="badge badge-warn">
+            <div className="alert alert-amber" style={{ fontSize: "12px" }}>
               Online payment pending confirmation. Bill edits and new attempts are paused.
-            </p>
+            </div>
           )}
-        </div>
+        </section>
       )}
 
-      <div className="card">
-        <h2>Your Table Orders ({orders.length})</h2>
+      <section className="card-compact" style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+        <h2 style={{ fontSize: "16px", fontWeight: 700 }}>Your Table Orders ({orders.length})</h2>
         {loading ? (
-          <p>Loading orders...</p>
+          <p className="meta">Loading orders...</p>
         ) : orders.length === 0 ? (
-          <p style={{ color: "var(--muted)" }}>No orders submitted yet.</p>
+          <p className="meta">No orders submitted yet.</p>
         ) : (
-          <ul style={{ listStyle: "none", display: "grid", gap: "0.75rem", marginTop: "0.75rem" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
             {orders.map((order) => (
-              <li
+              <div
                 key={order.id}
                 style={{
+                  background: "var(--bg)",
                   border: "1px solid var(--border)",
-                  borderRadius: "8px",
-                  padding: "0.75rem",
-                  display: "grid",
-                  gap: "0.4rem",
+                  borderRadius: "10px",
+                  padding: "12px",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "8px",
                 }}
               >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}>
-                  <strong>Order #{order.id.slice(0, 8)}</strong>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+                  <strong className="mono" style={{ fontSize: "14px" }}>Order #{order.id.slice(0, 8)}</strong>
                   <span
-                    className={`badge ${
+                    className={`pill ${
                       order.status === "Cancelled" || order.status === "Allergy check pending"
-                        ? "badge-warn"
-                        : "badge-ok"
+                        ? "pill-danger"
+                        : "pill-green"
                     }`}
                   >
                     {order.status}
                   </span>
                 </div>
-                <ul style={{ paddingLeft: "1.1rem", fontSize: "0.9rem" }}>
+                <ul className="list" style={{ fontSize: "13px" }}>
                   {order.items.map((item) => (
                     <li key={item.id}>
-                      {item.quantity}x {item.itemNameSnapshot}
+                      <strong>{item.quantity}x</strong> {item.itemNameSnapshot}
                       {item.notes ? ` (${item.notes})` : ""}
                     </li>
                   ))}
                 </ul>
-                <div style={{ fontSize: "0.9rem", color: "var(--muted)" }}>
+                <div className="mono meta" style={{ fontSize: "13px", fontWeight: 600 }}>
                   Total: ₹{(order.totalPaise / 100).toFixed(2)}
                 </div>
-              </li>
+              </div>
             ))}
-          </ul>
+          </div>
         )}
-      </div>
+      </section>
     </div>
   );
 }

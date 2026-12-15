@@ -115,23 +115,17 @@ export function WaiterOrdersPanel() {
   }
 
   return (
-    <div style={{ display: "grid", gap: "1rem" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
       <ConnectionStatusBanner state={realtimeState} />
-      <div>
-        <Link href="/waiter" className="btn">
-          &larr; Tables &amp; Sessions
-        </Link>
-      </div>
-
-      {error && <p className="badge badge-warn">{error}</p>}
-      {notice && <p className="badge badge-ok">{notice}</p>}
+      {error && <div className="alert alert-error">{error}</div>}
+      {notice && <div className="alert alert-success">{notice}</div>}
 
       {orders.some(
         (o) =>
           o.sessionAllergyHold &&
           (o.status === "Accepted" || o.status === "Preparing" || o.status === "Ready")
       ) && (
-        <div className="banner" role="alert" style={{ display: "grid", gap: "0.35rem" }}>
+        <div className="alert alert-error" role="alert" style={{ flexDirection: "column", alignItems: "stretch", gap: "6px" }}>
           <strong>URGENT ALLERGY ALERT — Accepted / Preparing Order on Held Table</strong>
           {orders
             .filter(
@@ -140,7 +134,7 @@ export function WaiterOrdersPanel() {
                 (o.status === "Accepted" || o.status === "Preparing" || o.status === "Ready")
             )
             .map((o) => (
-              <span key={o.id}>
+              <span key={o.id} style={{ fontSize: "13px" }}>
                 Table {o.tableNumber} (Order #{o.id.slice(0, 8)}, {o.status}):{" "}
                 {o.status === "Preparing" || o.status === "Ready"
                   ? "Do not serve until the waiter confirms."
@@ -151,34 +145,35 @@ export function WaiterOrdersPanel() {
       )}
 
       {requests.length > 0 && (
-        <div className="card" style={{ display: "grid", gap: "0.6rem" }}>
-          <h2>Service Requests ({requests.length})</h2>
+        <section className="card-compact" style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+          <h2 style={{ fontSize: "16px", fontWeight: 700 }}>Service Requests ({requests.length})</h2>
           {requests.map((r) => (
             <div
               key={r.id}
-              className={r.status === "escalated" ? "banner" : ""}
               style={{
-                border: "1px solid var(--border)",
-                borderRadius: "8px",
-                padding: "0.65rem",
+                background: r.status === "escalated" ? "var(--warn-soft)" : "var(--bg)",
+                border: `1px solid ${r.status === "escalated" ? "var(--warn)" : "var(--border)"}`,
+                borderRadius: "10px",
+                padding: "12px",
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
-                gap: "0.5rem",
+                gap: "10px",
                 flexWrap: "wrap",
               }}
             >
-              <div>
-                <strong>Table {r.tableNumber}</strong> — {r.requestType}{" "}
-                <span className={`badge ${r.status === "escalated" ? "badge-warn" : "badge-ok"}`}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <strong>Table {r.tableNumber}</strong>
+                <span className="meta">— {r.requestType}</span>
+                <span className={`pill ${r.status === "escalated" ? "pill-danger" : "pill-amber"}`}>
                   {r.status}
                 </span>
               </div>
-              <div style={{ display: "flex", gap: "0.4rem" }}>
+              <div style={{ display: "flex", gap: "8px" }}>
                 {!r.acknowledgedAt && (
                   <button
                     type="button"
-                    className="btn"
+                    className="btn btn-sm"
                     onClick={() =>
                       void postAction(
                         `${API_PATHS.SERVICE_REQUESTS_STAFF}/${r.id}/acknowledge`,
@@ -191,7 +186,7 @@ export function WaiterOrdersPanel() {
                 )}
                 <button
                   type="button"
-                  className="btn"
+                  className="btn btn-primary btn-sm"
                   onClick={() =>
                     void postAction(
                       `${API_PATHS.SERVICE_REQUESTS_STAFF}/${r.id}/resolve`,
@@ -204,52 +199,47 @@ export function WaiterOrdersPanel() {
               </div>
             </div>
           ))}
-        </div>
+        </section>
       )}
 
-      <div className="card">
-        <h2>Active Table Orders ({orders.length})</h2>
+      <section style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+        <h2 style={{ fontSize: "16px", fontWeight: 700 }}>Active Table Orders ({orders.length})</h2>
         {loading ? (
-          <p>Loading orders...</p>
+          <div className="card-compact"><p className="meta">Loading orders...</p></div>
         ) : orders.length === 0 ? (
-          <p style={{ color: "var(--muted)" }}>No orders yet.</p>
+          <div className="card-compact"><p className="meta">No orders yet.</p></div>
         ) : (
-          <ul style={{ listStyle: "none", display: "grid", gap: "0.75rem", marginTop: "0.75rem" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
             {orders.map((order) => (
-              <li
+              <article
                 key={order.id}
-                style={{
-                  border: "1px solid var(--border)",
-                  borderRadius: "8px",
-                  padding: "0.75rem",
-                  display: "grid",
-                  gap: "0.5rem",
-                }}
+                className="card-compact"
+                style={{ display: "flex", flexDirection: "column", gap: "12px" }}
               >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}>
-                  <div>
-                    <strong>Table {order.tableNumber}</strong> · Order #{order.id.slice(0, 8)}{" "}
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    <strong style={{ fontSize: "15px" }}>Table {order.tableNumber}</strong>
+                    <span className="mono meta" style={{ fontSize: "12px" }}>
+                      #{order.id.slice(0, 8)}
+                    </span>
                     <span
-                      className={`badge ${
+                      className={`pill ${
                         order.status === "Allergy check pending" || order.status === "Cancelled"
-                          ? "badge-warn"
-                          : "badge-ok"
+                          ? "pill-danger"
+                          : "pill-green"
                       }`}
                     >
                       {order.status}
                     </span>
                     {(order.sessionAllergyHold || order.allergyHold) && (
-                      <>
-                        {" "}
-                        <span className="badge badge-warn">Allergy Hold</span>
-                      </>
+                      <span className="pill pill-danger">Allergy Hold</span>
                     )}
                   </div>
-                  <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                     {order.status === "Sent" && (
                       <button
                         type="button"
-                        className="btn"
+                        className="btn btn-primary btn-sm"
                         disabled={order.sessionAllergyHold}
                         onClick={() =>
                           void postAction(
@@ -266,7 +256,7 @@ export function WaiterOrdersPanel() {
                     {order.status === "Allergy check pending" && (
                       <button
                         type="button"
-                        className="btn"
+                        className="btn btn-primary btn-sm"
                         disabled={order.sessionAllergyHold}
                         onClick={() =>
                           void postAction(
@@ -285,43 +275,43 @@ export function WaiterOrdersPanel() {
 
                 {order.sessionAllergyHold &&
                   (order.status === "Preparing" || order.status === "Ready") && (
-                    <p className="badge badge-warn" role="alert">
+                    <div className="alert alert-error" role="alert" style={{ fontSize: "12px", fontWeight: 700 }}>
                       Do not serve until the waiter confirms.
-                    </p>
+                    </div>
                   )}
 
                 {order.allergyDetails && (
-                  <p className="badge badge-warn">
+                  <div className="alert alert-amber" style={{ fontSize: "12px", fontWeight: 600 }}>
                     Allergy Note: {order.allergyDetails}
-                  </p>
+                  </div>
                 )}
 
-                <ul style={{ listStyle: "none", display: "grid", gap: "0.35rem", fontSize: "0.9rem" }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: "8px", fontSize: "14px", borderTop: "1px solid var(--border)", paddingTop: "10px" }}>
                   {order.items.map((item) => {
                     const editable =
                       order.status === "Sent" ||
                       order.status === "Allergy check pending" ||
                       order.status === "Accepted";
                     return (
-                      <li
+                      <div
                         key={item.id}
                         style={{
                           display: "flex",
                           justifyContent: "space-between",
                           alignItems: "center",
-                          gap: "0.5rem",
+                          gap: "8px",
                           flexWrap: "wrap",
                         }}
                       >
                         <span>
-                          {item.quantity}x {item.itemNameSnapshot}
-                          {item.notes ? ` (${item.notes})` : ""}
+                          <strong>{item.quantity}x</strong> {item.itemNameSnapshot}
+                          {item.notes ? <span className="meta"> ({item.notes})</span> : ""}
                         </span>
                         {editable && (
-                          <span style={{ display: "flex", gap: "0.3rem" }}>
+                          <div style={{ display: "flex", gap: "6px" }}>
                             <button
                               type="button"
-                              className="btn"
+                              className="btn btn-sm"
                               aria-label={`Decrease ${item.itemNameSnapshot}`}
                               onClick={() =>
                                 void updateOrderItemQty(order.id, item.id, item.quantity - 1)
@@ -331,7 +321,7 @@ export function WaiterOrdersPanel() {
                             </button>
                             <button
                               type="button"
-                              className="btn"
+                              className="btn btn-sm"
                               aria-label={`Increase ${item.itemNameSnapshot}`}
                               onClick={() =>
                                 void updateOrderItemQty(order.id, item.id, item.quantity + 1)
@@ -341,23 +331,23 @@ export function WaiterOrdersPanel() {
                             </button>
                             <button
                               type="button"
-                              className="btn"
+                              className="btn btn-sm"
                               aria-label={`Remove ${item.itemNameSnapshot}`}
                               onClick={() => void updateOrderItemQty(order.id, item.id, 0)}
                             >
                               Remove
                             </button>
-                          </span>
+                          </div>
                         )}
-                      </li>
+                      </div>
                     );
                   })}
-                </ul>
-              </li>
+                </div>
+              </article>
             ))}
-          </ul>
+          </div>
         )}
-      </div>
+      </section>
     </div>
   );
 }

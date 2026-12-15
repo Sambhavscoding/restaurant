@@ -852,6 +852,32 @@ test(
           assert.ok(addRes.proposal !== null);
           assert.ok(addRes.reply.includes("Mutton Biryani (Half)"));
           assert.ok(addRes.reply.includes("110"));
+
+          // Sequential AI chat cart additions must preserve previous items in shared_cart_items
+          const cartAfterFirst = await cartsService.applyProposal(RESTAURANT_ID, sessionChat, {
+            proposalId: addRes.proposal!.id,
+            expectedVersion: 0,
+          });
+          assert.equal(cartAfterFirst.items.length, 1);
+          assert.equal(cartAfterFirst.items[0]?.nameEn, "Mutton Biryani (Half)");
+
+          const addRes2 = await aiService.handleChat(RESTAURANT_ID, sessionChat, {
+            message: "add 1 plain naan",
+            language: "en",
+            baseCartVersion: cartAfterFirst.version,
+          });
+          assert.equal(addRes2.intent, "propose_cart");
+          assert.ok(addRes2.proposal !== null);
+
+          const cartAfterSecond = await cartsService.applyProposal(RESTAURANT_ID, sessionChat, {
+            proposalId: addRes2.proposal!.id,
+            expectedVersion: cartAfterFirst.version,
+          });
+          assert.equal(cartAfterSecond.items.length, 2);
+          assert.deepEqual(
+            cartAfterSecond.items.map((i) => i.nameEn),
+            ["Mutton Biryani (Half)", "Plain Naan"]
+          );
         }
       );
     } finally {

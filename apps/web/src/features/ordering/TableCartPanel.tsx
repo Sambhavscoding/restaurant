@@ -25,6 +25,7 @@ export function TableCartPanel() {
   const [callingWaiter, setCallingWaiter] = useState(false);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [updatingItemId, setUpdatingItemId] = useState<string | null>(null);
 
   const loadCart = useCallback(async () => {
     setLoading(true);
@@ -64,6 +65,10 @@ export function TableCartPanel() {
   });
 
   useEffect(() => {
+    void loadCart();
+  }, [loadCart]);
+
+  useEffect(() => {
     function handleVisibilityChange() {
       if (document.visibilityState === "visible") {
         void loadCart();
@@ -100,45 +105,49 @@ export function TableCartPanel() {
   }
 
   async function handleUpdateQty(item: TableCartItemDto, nextQty: number) {
-    if (!cart) return;
+    if (!cart || updatingItemId) return;
+    setUpdatingItemId(item.id);
     setError(null);
+    try {
+      const url = `${API_PATHS.CART_ITEMS}/${item.id}`;
+      const res =
+        nextQty <= 0
+          ? await fetch(url, {
+              method: "DELETE",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Requested-With": "fetch",
+              },
+              credentials: "include",
+              body: JSON.stringify({ expectedVersion: cart.version }),
+            })
+          : await fetch(url, {
+              method: "PATCH",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Requested-With": "fetch",
+              },
+              credentials: "include",
+              body: JSON.stringify({
+                quantity: nextQty,
+                expectedVersion: cart.version,
+              }),
+            });
 
-    const url = `${API_PATHS.CART_ITEMS}/${item.id}`;
-    const res =
-      nextQty <= 0
-        ? await fetch(url, {
-            method: "DELETE",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Requested-With": "fetch",
-            },
-            credentials: "include",
-            body: JSON.stringify({ expectedVersion: cart.version }),
-          })
-        : await fetch(url, {
-            method: "PATCH",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Requested-With": "fetch",
-            },
-            credentials: "include",
-            body: JSON.stringify({
-              quantity: nextQty,
-              expectedVersion: cart.version,
-            }),
-          });
-
-    const data = await res.json().catch(() => ({}));
-    if (res.status === 409 && data.latestCart) {
-      setCart(data.latestCart as TableCartDto);
-      setError(data?.error?.message ?? "The cart changed. Review it and try again.");
-      return;
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 409 && data.latestCart) {
+        setCart(data.latestCart as TableCartDto);
+        setError(data?.error?.message ?? "The cart changed. Review it and try again.");
+        return;
+      }
+      if (!res.ok) {
+        setError(data?.error?.message ?? "Could not update cart");
+        return;
+      }
+      setCart(data.cart as TableCartDto);
+    } finally {
+      setUpdatingItemId(null);
     }
-    if (!res.ok) {
-      setError(data?.error?.message ?? "Could not update cart");
-      return;
-    }
-    setCart(data.cart as TableCartDto);
   }
 
   async function handleSubmitOrder() {
@@ -185,46 +194,41 @@ export function TableCartPanel() {
 
   if (loading && !cart) {
     return (
-      <div className="card">
-        <p>Loading cart...</p>
+      <div className="card-compact">
+        <p className="meta">Loading cart...</p>
       </div>
     );
   }
 
   return (
-    <div style={{ display: "grid", gap: "1rem" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
       <ConnectionStatusBanner state={realtimeState} />
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
-        <Link href="/table/menu" className="btn">
-          &larr; Back to Menu
-        </Link>
-        <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
-          <button
-            type="button"
-            className="btn"
-            disabled={callingWaiter}
-            onClick={() => void handleCallWaiter()}
-          >
-            {callingWaiter ? "Calling..." : "Call Waiter"}
-          </button>
-          {cart && <span className="badge">Cart v{cart.version}</span>}
-        </div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+        {cart ? <span className="pill pill-neutral mono">Cart v{cart.version}</span> : <span />}
+        <button
+          type="button"
+          className="btn btn-sm"
+          disabled={callingWaiter}
+          onClick={() => void handleCallWaiter()}
+        >
+          {callingWaiter ? "Calling..." : "Call Waiter"}
+        </button>
       </div>
 
-      {notice && <p className="badge badge-ok">{notice}</p>}
+      {notice && <div className="alert alert-success">{notice}</div>}
 
       {cart?.allergyHold && (
         <div
-          className="banner"
+          className="alert alert-error"
           role="alert"
-          style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}
+          style={{ justifyContent: "space-between", flexWrap: "wrap" }}
         >
           <span>
             <strong>Allergy Check Hold Active:</strong> Order submission is paused until your waiter confirms with the kitchen.
           </span>
           <button
             type="button"
-            className="btn"
+            className="btn btn-sm"
             disabled={callingWaiter}
             onClick={() => void handleCallWaiter()}
           >
@@ -234,106 +238,131 @@ export function TableCartPanel() {
       )}
 
       {error && (
-        <div className="banner" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+        <div className="alert alert-error" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
           <span>{error}</span>
-          <button type="button" className="btn" onClick={() => void loadCart()}>
+          <button type="button" className="btn btn-sm" onClick={() => void loadCart()}>
             Reload Cart
           </button>
         </div>
       )}
 
       {submittedOrder && (
-        <div className="card" style={{ display: "grid", gap: "0.4rem" }}>
-          <span className="badge badge-ok">Order Submitted ({submittedOrder.status})</span>
-          <p>
-            Order #{submittedOrder.id.slice(0, 8)} total: ₹{(submittedOrder.totalPaise / 100).toFixed(2)}
+        <div className="card-compact" style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <span className="pill pill-green">Order Submitted ({submittedOrder.status})</span>
+            <strong className="mono">₹{(submittedOrder.totalPaise / 100).toFixed(2)}</strong>
+          </div>
+          <p className="meta mono" style={{ fontSize: "12px" }}>
+            Order #{submittedOrder.id.slice(0, 8)}
           </p>
           {submittedOrder.allergyHold && (
-            <p className="badge badge-warn">
+            <div className="alert alert-amber" style={{ fontSize: "12px" }}>
               Held for waiter &amp; kitchen allergy check before preparation starts.
-            </p>
+            </div>
           )}
         </div>
       )}
 
       {cart && (
-        <div className="card" style={{ display: "grid", gap: "0.75rem" }}>
-          <h2>Current Order Batch</h2>
+        <div className="card-compact" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+          <h2 style={{ fontSize: "16px", fontWeight: 700 }}>Current Order Batch</h2>
           {cart.items.length === 0 ? (
-            <p style={{ color: "var(--muted)" }}>Your cart is empty. Add items from the menu.</p>
+            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              <p className="meta">Your cart is empty. Add items from the menu.</p>
+              <Link href="/table/menu" className="btn btn-primary btn-sm" style={{ alignSelf: "flex-start" }}>
+                Browse Menu
+              </Link>
+            </div>
           ) : (
             <>
-              <ul style={{ listStyle: "none", display: "grid", gap: "0.6rem" }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                 {cart.items.map((item) => (
-                  <li
+                  <div
                     key={item.id}
                     style={{
+                      background: "var(--bg)",
                       border: "1px solid var(--border)",
-                      borderRadius: "8px",
-                      padding: "0.65rem",
+                      borderRadius: "10px",
+                      padding: "12px",
                       display: "flex",
                       justifyContent: "space-between",
                       alignItems: "center",
-                      gap: "0.5rem",
+                      gap: "10px",
                       flexWrap: "wrap",
                     }}
                   >
                     <div>
-                      <strong>{item.nameEn}</strong> — ₹{(item.unitPricePaise / 100).toFixed(0)} each
+                      <strong style={{ fontSize: "14px" }}>{item.nameEn}</strong>
+                      <div className="meta" style={{ fontSize: "12px" }}>
+                        ₹{(item.unitPricePaise / 100).toFixed(0)} each
+                      </div>
                       {item.notes && (
-                        <div style={{ fontSize: "0.85rem", color: "var(--muted)" }}>
+                        <div className="meta" style={{ fontSize: "12px", marginTop: "2px" }}>
                           Note: {item.notes}
                         </div>
                       )}
                     </div>
-                    <div style={{ display: "flex", gap: "0.4rem", alignItems: "center" }}>
+                    <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
                       <button
                         type="button"
-                        className="btn"
+                        className="btn btn-sm"
+                        disabled={updatingItemId === item.id}
                         onClick={() => void handleUpdateQty(item, item.quantity - 1)}
                       >
                         -
                       </button>
-                      <strong>{item.quantity}</strong>
+                      <strong className="mono" style={{ minWidth: "20px", textAlign: "center" }}>
+                        {updatingItemId === item.id ? <span className="spinner" /> : item.quantity}
+                      </strong>
                       <button
                         type="button"
-                        className="btn"
+                        className="btn btn-sm"
+                        disabled={updatingItemId === item.id}
                         onClick={() => void handleUpdateQty(item, item.quantity + 1)}
                       >
                         +
                       </button>
                     </div>
-                  </li>
+                  </div>
                 ))}
-              </ul>
-
-              <div style={{ borderTop: "1px solid var(--border)", paddingTop: "0.65rem", display: "grid", gap: "0.25rem", fontSize: "0.95rem" }}>
-                <div>Subtotal: ₹{(cart.subtotalPaise / 100).toFixed(2)}</div>
-                <div>
-                  GST ({(cart.gstRateBps / 100).toFixed(1)}% — {cart.gstNotice}): ₹
-                  {(cart.estimatedTaxPaise / 100).toFixed(2)}
-                </div>
-                <strong>Estimated Total: ₹{(cart.estimatedTotalPaise / 100).toFixed(2)}</strong>
               </div>
 
-              <label style={{ display: "grid", gap: "0.3rem" }}>
-                <span>Does anyone at the table have allergies? (optional)</span>
+              <div style={{ borderTop: "1px solid var(--border)", paddingTop: "12px", display: "flex", flexDirection: "column", gap: "6px", fontSize: "14px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", color: "var(--muted)" }}>
+                  <span>Subtotal</span>
+                  <span className="mono">₹{(cart.subtotalPaise / 100).toFixed(2)}</span>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", color: "var(--muted)" }}>
+                  <span>GST ({(cart.gstRateBps / 100).toFixed(1)}% · {cart.gstNotice})</span>
+                  <span className="mono">₹{(cart.estimatedTaxPaise / 100).toFixed(2)}</span>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, fontSize: "16px", paddingTop: "4px" }}>
+                  <span>Estimated Total</span>
+                  <span className="mono">₹{(cart.estimatedTotalPaise / 100).toFixed(2)}</span>
+                </div>
+              </div>
+
+              <label className="field">
+                <span className="field-label" style={{ fontSize: "13px" }}>
+                  Does anyone at the table have allergies? (optional)
+                </span>
                 <input
+                  className="input"
                   type="text"
                   value={allergyText}
                   onChange={(e) => setAllergyText(e.target.value)}
-                  placeholder="Describe any allergies — waiter will check with kitchen before cooking"
-                  style={{ padding: "0.5rem" }}
+                  placeholder="Describe any allergies — waiter will check with kitchen"
+                  style={{ fontSize: "14px" }}
                 />
               </label>
 
-              <p style={{ fontSize: "0.85rem", color: "var(--muted)" }}>
+              <p className="meta" style={{ fontSize: "12px" }}>
                 Once preparation starts, your order cannot be cancelled.
               </p>
 
               <button
                 type="button"
-                className="btn"
+                className="btn btn-primary btn-lg btn-full"
                 disabled={submitting || Boolean(cart?.allergyHold)}
                 onClick={() => void handleSubmitOrder()}
               >

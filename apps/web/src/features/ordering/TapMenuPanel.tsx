@@ -35,6 +35,7 @@ export function TapMenuPanel() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [addingItemId, setAddingItemId] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -95,36 +96,41 @@ export function TapMenuPanel() {
   });
 
   async function handleAdd(item: PublicMenuItemDto) {
-    if (!cart) return;
+    if (!cart || addingItemId) return;
+    setAddingItemId(item.id);
     setError(null);
     setNotice(null);
-    const res = await fetch(API_PATHS.CART_ITEMS, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "fetch",
-      },
-      credentials: "include",
-      body: JSON.stringify({
-        menuItemId: item.id,
-        quantity: 1,
-        notes: notesByItem[item.id] ?? "",
-        expectedVersion: cart.version,
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.status === 409 && data.latestCart) {
-      setCart(data.latestCart as TableCartDto);
-      setError(data?.error?.message ?? "The cart changed. Review it and try again.");
-      return;
+    try {
+      const res = await fetch(API_PATHS.CART_ITEMS, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        credentials: "include",
+        body: JSON.stringify({
+          menuItemId: item.id,
+          quantity: 1,
+          notes: notesByItem[item.id] ?? "",
+          expectedVersion: cart.version,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 409 && data.latestCart) {
+        setCart(data.latestCart as TableCartDto);
+        setError(data?.error?.message ?? "The cart changed. Review it and try again.");
+        return;
+      }
+      if (!res.ok) {
+        setError(data?.error?.message ?? "Could not add item");
+        return;
+      }
+      setCart(data.cart as TableCartDto);
+      setNotesByItem((prev) => ({ ...prev, [item.id]: "" }));
+      setNotice(`Added ${pickText(lang, item.nameEn, item.nameHi, item.nameBn)} to cart.`);
+    } finally {
+      setAddingItemId(null);
     }
-    if (!res.ok) {
-      setError(data?.error?.message ?? "Could not add item");
-      return;
-    }
-    setCart(data.cart as TableCartDto);
-    setNotesByItem((prev) => ({ ...prev, [item.id]: "" }));
-    setNotice(`Added ${pickText(lang, item.nameEn, item.nameHi, item.nameBn)} to cart.`);
   }
 
   const cartCount = cart?.items.reduce((sum, i) => sum + i.quantity, 0) ?? 0;
@@ -136,71 +142,95 @@ export function TapMenuPanel() {
 
   if (loading && !session) {
     return (
-      <div className="card">
-        <p>Loading menu...</p>
+      <div className="card-compact">
+        <p className="meta">Loading menu...</p>
       </div>
     );
   }
 
   if (!session && error) {
     return (
-      <div className="card" style={{ display: "grid", gap: "0.75rem" }}>
-        <p className="badge badge-warn">{error}</p>
-        <p style={{ color: "var(--muted)" }}>
-          Only the table&apos;s controlling guest can browse and order. Scan the table QR at <code>/join</code> or ask your waiter.
+      <div className="card-compact" style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+        <div className="alert alert-error">{error}</div>
+        <p className="meta">
+          Only the table&apos;s controlling guest can browse and order. Scan the table QR at{" "}
+          <Link href="/join" className="mono" style={{ color: "var(--primary)", fontWeight: 600 }}>
+            /join
+          </Link>{" "}
+          or ask your waiter.
         </p>
       </div>
     );
   }
 
   return (
-    <div style={{ display: "grid", gap: "1rem" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
       <ConnectionStatusBanner state={realtimeState} />
-      <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.75rem" }}>
-        <div>
-          <strong>Table {session?.tableNumber}</strong>{" "}
-          <span className="badge badge-ok">Controller</span>
+
+      <div
+        className="card-compact"
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: "10px",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <strong style={{ fontSize: "15px" }}>Table {session?.tableNumber}</strong>
+          <span className="pill pill-green">Controller</span>
         </div>
-        <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
           <select
+            className="select"
             value={lang}
             onChange={(e) => setLang(e.target.value as UiLang)}
-            style={{ padding: "0.4rem" }}
+            style={{ width: "auto", padding: "6px 10px", fontSize: "13px" }}
             aria-label="Language"
           >
             <option value="en">English</option>
             <option value="hi">हिन्दी</option>
             <option value="bn">বাংলা</option>
           </select>
-          <Link href="/table/chat" className="btn">
-            Ask Menu Chat
-          </Link>
-          <Link href="/table/cart" className="btn">
-            View Cart ({cartCount}) &rarr;
+          <Link href="/table/cart" className="btn btn-primary btn-sm">
+            Cart ({cartCount})
           </Link>
         </div>
       </div>
 
-      {error && <p className="badge badge-warn">{error}</p>}
-      {notice && <p className="badge badge-ok">{notice}</p>}
+      {error && <div className="alert alert-error">{error}</div>}
+      {notice && <div className="alert alert-success">{notice}</div>}
 
-      <div className="card" style={{ display: "grid", gap: "0.6rem" }}>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
-          <button type="button" className="btn" onClick={() => setSelectedCategory("all")}>
+      <div className="card-compact" style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+        <div style={{ display: "flex", gap: "6px", overflowX: "auto", paddingBottom: "2px" }}>
+          <button
+            type="button"
+            className={`btn btn-sm${selectedCategory === "all" ? " btn-primary" : ""}`}
+            onClick={() => setSelectedCategory("all")}
+            style={{ flexShrink: 0 }}
+          >
             All Categories
           </button>
           {categories.map((c) => (
-            <button key={c.id} type="button" className="btn" onClick={() => setSelectedCategory(c.id)}>
+            <button
+              key={c.id}
+              type="button"
+              className={`btn btn-sm${selectedCategory === c.id ? " btn-primary" : ""}`}
+              onClick={() => setSelectedCategory(c.id)}
+              style={{ flexShrink: 0 }}
+            >
               {pickText(lang, c.nameEn, c.nameHi, c.nameBn)}
             </button>
           ))}
         </div>
 
-        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "center" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
           <select
+            className="select"
             value={dietaryFilter}
             onChange={(e) => setDietaryFilter(e.target.value as DietaryTag | "all")}
-            style={{ padding: "0.4rem" }}
+            style={{ width: "auto", padding: "7px 10px", fontSize: "13px" }}
           >
             <option value="all">All Dietary</option>
             <option value="veg">Veg</option>
@@ -208,39 +238,62 @@ export function TapMenuPanel() {
             <option value="jain">Jain</option>
           </select>
           <input
+            className="input"
             type="text"
             value={excludeAllergens}
             onChange={(e) => setExcludeAllergens(e.target.value)}
             placeholder="Exclude verified allergens (e.g. dairy, nuts)"
-            style={{ padding: "0.4rem", flex: "1 1 220px" }}
+            style={{ flex: "1 1 200px", padding: "7px 12px", fontSize: "13px" }}
           />
         </div>
       </div>
 
-      <div style={{ display: "grid", gap: "0.75rem" }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
         {visibleItems.length === 0 ? (
-          <div className="card">
-            <p style={{ color: "var(--muted)" }}>No matching available dishes.</p>
+          <div className="card-compact">
+            <p className="meta">No matching available dishes.</p>
           </div>
         ) : (
           visibleItems.map((item) => (
-            <div key={item.id} className="card" style={{ display: "grid", gap: "0.5rem" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "0.5rem", flexWrap: "wrap" }}>
-                <div>
-                  <strong>{pickText(lang, item.nameEn, item.nameHi, item.nameBn)}</strong>{" "}
-                  <span className="badge">{item.dietaryTag}</span>{" "}
-                  <span className="badge">~{item.prepMinutes} min</span>
-                  {item.allergenVerified && item.verifiedAllergenTags.length > 0 && (
-                    <span className="badge badge-warn" style={{ marginLeft: "0.3rem" }}>
-                      Contains: {item.verifiedAllergenTags.join(", ")}
+            <article
+              key={item.id}
+              className="card-compact"
+              style={{ display: "flex", flexDirection: "column", gap: "10px" }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px" }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                    <strong style={{ fontSize: "15px" }}>
+                      {pickText(lang, item.nameEn, item.nameHi, item.nameBn)}
+                    </strong>
+                    <span
+                      className={`pill ${
+                        item.dietaryTag === "veg"
+                          ? "pill-green"
+                          : item.dietaryTag === "non_veg"
+                            ? "pill-danger"
+                            : "pill-amber"
+                      }`}
+                    >
+                      {item.dietaryTag === "non_veg" ? "Non-Veg" : item.dietaryTag}
                     </span>
+                    <span className="pill pill-neutral">~{item.prepMinutes} min</span>
+                  </div>
+                  {item.allergenVerified && item.verifiedAllergenTags.length > 0 && (
+                    <div>
+                      <span className="pill pill-amber">
+                        Contains: {item.verifiedAllergenTags.join(", ")}
+                      </span>
+                    </div>
                   )}
                 </div>
-                <strong>₹{(item.pricePaise / 100).toFixed(0)}</strong>
+                <strong className="mono" style={{ fontSize: "15px", flexShrink: 0 }}>
+                  ₹{(item.pricePaise / 100).toFixed(0)}
+                </strong>
               </div>
 
               {(item.descriptionEn || item.descriptionHi || item.descriptionBn) && (
-                <p style={{ fontSize: "0.9rem", color: "var(--muted)" }}>
+                <p className="meta" style={{ fontSize: "13px" }}>
                   {pickText(
                     lang,
                     item.descriptionEn ?? "",
@@ -250,21 +303,31 @@ export function TapMenuPanel() {
                 </p>
               )}
 
-              <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+              <div style={{ display: "flex", gap: "8px" }}>
                 <input
+                  className="input"
                   type="text"
                   value={notesByItem[item.id] ?? ""}
                   onChange={(e) =>
                     setNotesByItem((prev) => ({ ...prev, [item.id]: e.target.value }))
                   }
                   placeholder="Special note (e.g. no onion)"
-                  style={{ padding: "0.4rem", flex: "1 1 180px" }}
+                  style={{ flex: 1, padding: "7px 12px", fontSize: "13px" }}
                 />
-                <button type="button" className="btn" onClick={() => void handleAdd(item)}>
-                  + Add
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={addingItemId === item.id}
+                  onClick={() => void handleAdd(item)}
+                >
+                  {addingItemId === item.id ? (
+                    <><span className="spinner" /> Adding...</>
+                  ) : (
+                    "+ Add"
+                  )}
                 </button>
               </div>
-            </div>
+            </article>
           ))
         )}
       </div>

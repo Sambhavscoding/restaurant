@@ -87,63 +87,66 @@ export function KitchenAllergensPanel() {
   }
 
   return (
-    <div style={{ display: "grid", gap: "1rem" }}>
-      {error && <p className="badge badge-warn">{error}</p>}
-      {notice && <p className="badge badge-ok">{notice}</p>}
+    <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
+      {error && <div className="alert alert-error">{error}</div>}
+      {notice && <div className="alert alert-success">{notice}</div>}
 
-      <div className="card">
+      <section className="card" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
         <h2>Kitchen Allergen Verification &amp; Availability ({items.length})</h2>
         {loading ? (
-          <p>Loading dishes...</p>
+          <p className="meta">Loading dishes...</p>
         ) : items.length === 0 ? (
-          <p style={{ color: "var(--muted)" }}>No active menu items found.</p>
+          <p className="meta">No active menu items found.</p>
         ) : (
-          <ul style={{ listStyle: "none", display: "grid", gap: "0.75rem", marginTop: "0.75rem" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
             {items.map((item) => (
-              <li
+              <div
                 key={item.id}
                 style={{
+                  background: "var(--bg)",
                   border: "1px solid var(--border)",
-                  borderRadius: "8px",
-                  padding: "0.75rem",
-                  display: "grid",
-                  gap: "0.5rem",
+                  borderRadius: "10px",
+                  padding: "14px 16px",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "12px",
                 }}
               >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
-                  <div>
-                    <strong>{item.nameEn}</strong>{" "}
-                    <span className={`badge ${item.allergenVerified ? "badge-ok" : "badge-warn"}`}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    <strong style={{ fontSize: "15px" }}>{item.nameEn}</strong>
+                    <span className={`pill ${item.allergenVerified ? "pill-green" : "pill-amber"}`}>
                       {item.allergenVerified
                         ? `Verified${item.allergenVerifiedByName ? ` by ${item.allergenVerifiedByName}` : ""}`
                         : "Unverified"}
-                    </span>{" "}
-                    <span className={`badge ${item.isAvailable ? "badge-ok" : "badge-warn"}`}>
+                    </span>
+                    <span className={`pill ${item.isAvailable ? "pill-green" : "pill-danger"}`}>
                       {item.isAvailable ? "Available" : "Sold Out"}
                     </span>
                   </div>
                   <button
                     type="button"
-                    className="btn"
+                    className={`btn btn-sm${!item.isAvailable ? " btn-primary" : ""}`}
                     onClick={() => void handleToggleSoldOut(item)}
                   >
                     {item.isAvailable ? "Mark Sold Out" : "Mark Available"}
                   </button>
                 </div>
 
-                <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
                   <input
+                    className="input"
                     type="text"
                     value={tagDrafts[item.id] ?? ""}
                     onChange={(e) =>
                       setTagDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))
                     }
                     placeholder="Allergen tags (comma-separated, e.g. dairy, nuts)"
-                    style={{ padding: "0.45rem", flex: "1 1 240px" }}
+                    style={{ flex: "1 1 240px", padding: "8px 12px", fontSize: "14px" }}
                   />
                   <button
                     type="button"
-                    className="btn"
+                    className="btn btn-primary btn-sm"
                     onClick={() => void handleVerify(item.id, true)}
                   >
                     Verify Allergens
@@ -151,18 +154,18 @@ export function KitchenAllergensPanel() {
                   {item.allergenVerified && (
                     <button
                       type="button"
-                      className="btn"
+                      className="btn btn-sm"
                       onClick={() => void handleVerify(item.id, false)}
                     >
                       Mark Unverified
                     </button>
                   )}
                 </div>
-              </li>
+              </div>
             ))}
-          </ul>
+          </div>
         )}
-      </div>
+      </section>
     </div>
   );
 }

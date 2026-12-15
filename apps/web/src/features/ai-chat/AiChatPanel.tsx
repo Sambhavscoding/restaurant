@@ -64,6 +64,10 @@ export function AiChatPanel() {
   });
 
   useEffect(() => {
+    void loadCart();
+  }, [loadCart]);
+
+  useEffect(() => {
     function handleVisibilityChange() {
       if (document.visibilityState === "visible") {
         void loadCart();
@@ -185,6 +189,11 @@ export function AiChatPanel() {
         }),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 409 && data.latestCart) {
+        setCart(data.latestCart as TableCartDto);
+        setError(data?.error?.message ?? "Cart changed. Please ask again to confirm with the latest cart.");
+        return;
+      }
       if (!res.ok) {
         setError(data?.error?.message ?? "Could not apply proposal. Try Tap Menu.");
         return;
@@ -204,48 +213,56 @@ export function AiChatPanel() {
   const aiChatDisabled = cart?.aiChatEnabled === false;
 
   return (
-    <div style={{ display: "grid", gap: "1rem" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
       <ConnectionStatusBanner state={realtimeState} />
-      <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
-        <Link href="/table/menu" className="btn">
-          ← Tap-to-Order Menu
-        </Link>
-        <Link href="/table/cart" className="btn">
-          View Cart ({cart?.items.reduce((s, i) => s + i.quantity, 0) ?? 0})
-        </Link>
-        <button
-          type="button"
-          className="btn"
-          disabled={callingWaiter}
-          onClick={() => void handleCallWaiter()}
-        >
-          {callingWaiter ? "Calling Waiter..." : "Call Waiter"}
-        </button>
+      <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
         <select
+          className="select"
           value={language}
           onChange={(e) => setLanguage(e.target.value as SupportedLanguage)}
           aria-label="Chat Language"
-          style={{ padding: "0.4rem" }}
+          style={{ width: "auto", padding: "6px 10px", fontSize: "13px" }}
         >
           <option value="en">English</option>
           <option value="hi">हिन्दी</option>
           <option value="bn">বাংলা</option>
           <option value="hinglish">Hinglish</option>
         </select>
+
+        <div style={{ display: "flex", gap: "8px" }}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={callingWaiter}
+            onClick={() => void handleCallWaiter()}
+          >
+            {callingWaiter ? "Calling Waiter..." : "Call Waiter"}
+          </button>
+          <Link href="/table/cart" className="btn btn-primary btn-sm">
+            Cart ({cart?.items.reduce((s, i) => s + i.quantity, 0) ?? 0})
+          </Link>
+        </div>
       </div>
+
+      {cart && cart.items.length > 0 && (
+        <div className="card-compact" style={{ padding: "10px 14px", fontSize: "13px" }}>
+          <strong>In Cart ({cart.items.reduce((s, i) => s + i.quantity, 0)}):</strong>{" "}
+          <span className="meta">{cart.items.map((i) => `${i.quantity}x ${i.nameEn}`).join(", ")}</span>
+        </div>
+      )}
 
       {allergyHeld && (
         <div
-          className="banner"
+          className="alert alert-error"
           role="alert"
-          style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}
+          style={{ justifyContent: "space-between", flexWrap: "wrap" }}
         >
           <span>
             <strong>Allergy Check Hold Active:</strong> Ordering is paused while your waiter checks with the kitchen.
           </span>
           <button
             type="button"
-            className="btn"
+            className="btn btn-sm"
             disabled={callingWaiter}
             onClick={() => void handleCallWaiter()}
           >
@@ -254,17 +271,16 @@ export function AiChatPanel() {
         </div>
       )}
 
-      {error && <p className="badge badge-warn" role="alert">{error}</p>}
-      {notice && <p className="badge badge-ok">{notice}</p>}
+      {error && <div className="alert alert-error" role="alert">{error}</div>}
+      {notice && <div className="alert alert-success">{notice}</div>}
 
-      <section className="card" style={{ display: "grid", gap: "0.75rem" }}>
-        <h2>Menu Assistant</h2>
+      <section className="card-compact" style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
         {turns.length === 0 ? (
-          <p style={{ color: "var(--muted)", fontSize: "0.9rem" }}>
+          <p className="meta" style={{ fontSize: "14px" }}>
             Ask about dishes, prices, or propose items in English, Hindi, Hinglish, or Bengali. You confirm every cart change.
           </p>
         ) : (
-          <div style={{ display: "grid", gap: "0.6rem" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
             {turns.map((turn, idx) => {
               const proposal = turn.proposal;
               const isConfirmed = proposal ? confirmedProposalIds.has(proposal.id) : false;
@@ -283,29 +299,32 @@ export function AiChatPanel() {
                 <div
                   key={turn.id}
                   style={{
-                    padding: "0.65rem",
-                    borderRadius: "8px",
+                    padding: "12px 14px",
+                    borderRadius: "10px",
                     background:
-                      turn.role === "user" ? "var(--surface-alt, #f5f0e8)" : "var(--surface, #fff)",
+                      turn.role === "user" ? "var(--surface-subtle)" : "var(--bg)",
                     border: "1px solid var(--border)",
+                    fontSize: "14px",
                   }}
                 >
-                  <strong>{turn.role === "user" ? "You" : "Assistant"}:</strong> {turn.text}
+                  <div>
+                    <strong>{turn.role === "user" ? "You" : "Assistant"}:</strong> {turn.text}
+                  </div>
                   {turn.allergyNotice && (
-                    <p style={{ fontSize: "0.85rem", color: "var(--accent)", marginTop: "0.35rem" }}>
+                    <div className="alert alert-amber" style={{ marginTop: "8px", fontSize: "12px" }}>
                       {turn.allergyNotice}
-                    </p>
+                    </div>
                   )}
                   {proposal && (
-                    <div style={{ marginTop: "0.5rem", display: "grid", gap: "0.4rem" }}>
-                      <ul style={{ paddingLeft: "1.1rem", fontSize: "0.88rem", color: "var(--muted)" }}>
+                    <div style={{ marginTop: "10px", display: "flex", flexDirection: "column", gap: "8px" }}>
+                      <ul className="list" style={{ fontSize: "13px" }}>
                         {proposal.summaryLines.map((line, i) => (
                           <li key={i}>{line}</li>
                         ))}
                       </ul>
                       <button
                         type="button"
-                        className="btn btn-primary"
+                        className="btn btn-primary btn-sm"
                         disabled={!canConfirm}
                         onClick={() => void handleConfirmProposal(proposal)}
                       >
@@ -320,12 +339,12 @@ export function AiChatPanel() {
                     </div>
                   )}
                   {turn.quickReplies && turn.quickReplies.length > 0 && isLatestTurn && (
-                    <div style={{ marginTop: "0.5rem", display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                    <div style={{ marginTop: "10px", display: "flex", gap: "6px", flexWrap: "wrap" }}>
                       {turn.quickReplies.map((qr) => (
                         <button
                           key={qr.message}
                           type="button"
-                          className="btn"
+                          className="btn btn-sm"
                           disabled={sending}
                           onClick={() => void sendChatMessage(qr.message)}
                         >
@@ -335,8 +354,8 @@ export function AiChatPanel() {
                     </div>
                   )}
                   {turn.fallbackToTapMenu && (
-                    <div style={{ marginTop: "0.4rem" }}>
-                      <Link href="/table/menu" className="badge">
+                    <div style={{ marginTop: "8px" }}>
+                      <Link href="/table/menu" className="pill pill-green">
                         Open Tap-to-Order Menu →
                       </Link>
                     </div>
@@ -348,19 +367,25 @@ export function AiChatPanel() {
         )}
 
         {aiChatDisabled ? (
-          <div className="banner" role="alert">
-            AI chat is currently disabled for this restaurant. Please use the{" "}
-            <Link href="/table/menu">Tap-to-Order Menu</Link> or tap <strong>Call Waiter</strong> above.
+          <div className="alert alert-amber" role="alert">
+            <span>
+              AI chat is currently disabled for this restaurant. Please use the{" "}
+              <Link href="/table/menu" style={{ fontWeight: 600, textDecoration: "underline" }}>
+                Tap-to-Order Menu
+              </Link>{" "}
+              or tap <strong>Call Waiter</strong> above.
+            </span>
           </div>
         ) : (
-          <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+          <div style={{ display: "flex", gap: "8px" }}>
             <input
+              className="input"
               type="text"
               value={message}
               disabled={sending}
               onChange={(e) => setMessage(e.target.value)}
               placeholder="Ask about menu or say e.g. 'Add 2 Paneer Tikka'"
-              style={{ padding: "0.45rem", flex: "1 1 200px", minWidth: 0 }}
+              style={{ flex: 1, minWidth: 0, padding: "10px 12px", fontSize: "14px" }}
               onKeyDown={(e) => {
                 if (e.key === "Enter") void sendChatMessage(message);
               }}

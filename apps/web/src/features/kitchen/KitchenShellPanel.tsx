@@ -97,26 +97,29 @@ export function KitchenShellPanel() {
   }
 
   return (
-    <div style={{ display: "grid", gap: "1rem" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
       <ConnectionStatusBanner state={realtimeState} />
-      <div style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap", alignItems: "center" }}>
-        <Link href="/kitchen/allergens" className="btn">
-          Allergen Verification &amp; 86 Controls
-        </Link>
-        <button type="button" className="btn" onClick={() => void loadSnapshot()}>
-          Refresh Queue
-        </button>
+      <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
+        <span className="pill pill-neutral">Active Tickets: {tickets.length}</span>
+        <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+          <Link href="/kitchen/allergens" className="btn btn-sm">
+            Allergen Verification &amp; 86 Controls
+          </Link>
+          <button type="button" className="btn btn-sm" onClick={() => void loadSnapshot()}>
+            Refresh Queue
+          </button>
+        </div>
       </div>
 
-      {error && <p className="badge badge-warn">{error}</p>}
-      {notice && <p className="badge badge-ok">{notice}</p>}
+      {error && <div className="alert alert-error">{error}</div>}
+      {notice && <div className="alert alert-success">{notice}</div>}
 
-      <section className="card">
+      <section className="card" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
         <h2>Shared Kitchen Queue ({tickets.length})</h2>
         {tickets.length === 0 ? (
-          <p style={{ color: "var(--muted)" }}>No active kitchen tickets.</p>
+          <p className="meta">No active kitchen tickets.</p>
         ) : (
-          <ul style={{ listStyle: "none", display: "grid", gap: "0.85rem", marginTop: "0.75rem" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))", gap: "16px" }}>
             {tickets.map((ticket) => {
               const countdown =
                 ticket.state === "preparing" && ticket.expectedReadyAt
@@ -125,39 +128,43 @@ export function KitchenShellPanel() {
               const isCancelled = ticket.state === "cancelled";
 
               return (
-                <li
+                <article
                   key={ticket.id}
-                  className="card"
                   style={{
-                    borderColor: isCancelled ? "var(--warn, #ba1a1a)" : undefined,
-                    background: isCancelled ? "var(--warn-soft, #ffdad6)" : undefined,
+                    background: isCancelled ? "var(--warn-soft)" : "var(--bg)",
+                    border: `1px solid ${isCancelled ? "var(--warn)" : "var(--border)"}`,
+                    borderRadius: "10px",
+                    padding: "16px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "12px",
                   }}
                 >
                   <div
                     style={{
                       display: "flex",
                       justifyContent: "space-between",
-                      alignItems: "center",
+                      alignItems: "flex-start",
                       flexWrap: "wrap",
-                      gap: "0.5rem",
+                      gap: "8px",
                     }}
                   >
                     <div>
-                      <strong>Table {ticket.tableNumber}</strong>{" "}
-                      <span style={{ color: "var(--muted)", fontSize: "0.85rem" }}>
-                        ({new Date(ticket.createdAt).toLocaleTimeString()})
-                      </span>
+                      <strong style={{ fontSize: "16px" }}>Table {ticket.tableNumber}</strong>
+                      <div className="mono meta" style={{ fontSize: "12px" }}>
+                        {new Date(ticket.createdAt).toLocaleTimeString()}
+                      </div>
                     </div>
-                    <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
-                      <span className={`badge ${isCancelled ? "badge-warn" : ""}`}>
+                    <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                      <span className={`pill ${isCancelled ? "pill-danger" : ticket.state === "ready" ? "pill-green" : "pill-amber"}`}>
                         {ticket.state.toUpperCase()}
                       </span>
-                      {ticket.isUpdated && <span className="badge">UPDATED</span>}
+                      {ticket.isUpdated && <span className="pill pill-neutral">UPDATED</span>}
                       {(ticket.allergyHold || ticket.sessionAllergyHold) && (
-                        <span className="badge badge-warn">ALLERGY HOLD</span>
+                        <span className="pill pill-danger">ALLERGY HOLD</span>
                       )}
                       {countdown && (
-                        <span className={`badge ${countdown.overdue ? "badge-warn" : "badge-ok"}`}>
+                        <span className={`pill ${countdown.overdue ? "pill-danger" : "pill-green"}`}>
                           {countdown.text}
                         </span>
                       )}
@@ -165,53 +172,33 @@ export function KitchenShellPanel() {
                   </div>
 
                   {ticket.sessionAllergyHold && (
-                    <p
-                      role="alert"
-                      style={{
-                        marginTop: "0.5rem",
-                        padding: "0.45rem 0.6rem",
-                        borderRadius: "6px",
-                        background: "var(--warn-soft, #ffdad6)",
-                        color: "var(--warn, #ba1a1a)",
-                        fontSize: "0.85rem",
-                        fontWeight: 700,
-                      }}
-                    >
+                    <div className="alert alert-error" role="alert" style={{ fontWeight: 700, fontSize: "12px" }}>
                       {ticket.state === "preparing" || ticket.state === "ready"
                         ? "TABLE ALLERGY HOLD — Do not serve until the waiter confirms."
                         : "TABLE ALLERGY HOLD — Wait for waiter to check with guest and clear hold."}
-                    </p>
+                    </div>
                   )}
 
                   {ticket.allergyHold && (
-                    <p
-                      style={{
-                        marginTop: "0.5rem",
-                        padding: "0.4rem 0.6rem",
-                        borderRadius: "6px",
-                        background: "var(--accent-soft, #fff3cd)",
-                        fontSize: "0.85rem",
-                        fontWeight: 600,
-                      }}
-                    >
+                    <div className="alert alert-amber" style={{ fontWeight: 600, fontSize: "12px" }}>
                       Allergy Alert: {ticket.allergyDetails ?? "Waiter-verified allergy order"}
-                    </p>
+                    </div>
                   )}
 
                   {isCancelled && (
-                    <p style={{ marginTop: "0.5rem", fontWeight: 700, color: "#7f1d1d" }}>
+                    <div className="alert alert-error" style={{ fontWeight: 700, fontSize: "12px" }}>
                       CANCELLED BY ADMIN — Do not prepare. Acknowledge to clear from queue.
-                    </p>
+                    </div>
                   )}
 
-                  <ul style={{ marginTop: "0.6rem", paddingLeft: "1.2rem" }}>
+                  <ul style={{ paddingLeft: "18px", fontSize: "14px", display: "flex", flexDirection: "column", gap: "4px" }}>
                     {ticket.items.map((item) => (
-                      <li key={item.id} style={{ marginBottom: "0.25rem" }}>
+                      <li key={item.id}>
                         <strong>
                           {item.quantity}x {item.itemNameSnapshot}
                         </strong>
                         {item.notes && (
-                          <span style={{ color: "var(--muted)", marginLeft: "0.5rem" }}>
+                          <span className="meta" style={{ marginLeft: "6px" }}>
                             — {item.notes}
                           </span>
                         )}
@@ -219,11 +206,11 @@ export function KitchenShellPanel() {
                     ))}
                   </ul>
 
-                  <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.75rem" }}>
+                  <div style={{ display: "flex", gap: "8px", marginTop: "auto", paddingTop: "4px" }}>
                     {ticket.state === "queued" && (
                       <button
                         type="button"
-                        className="btn btn-primary"
+                        className="btn btn-primary btn-full"
                         disabled={busyId === ticket.id || ticket.sessionAllergyHold}
                         onClick={() => void postTicketAction(ticket.id, "start")}
                       >
@@ -233,7 +220,7 @@ export function KitchenShellPanel() {
                     {ticket.state === "preparing" && (
                       <button
                         type="button"
-                        className="btn btn-primary"
+                        className="btn btn-primary btn-full"
                         disabled={busyId === ticket.id}
                         onClick={() => void postTicketAction(ticket.id, "ready")}
                       >
@@ -243,7 +230,7 @@ export function KitchenShellPanel() {
                     {isCancelled && (
                       <button
                         type="button"
-                        className="btn"
+                        className="btn btn-danger btn-full"
                         disabled={busyId === ticket.id}
                         onClick={() => void postTicketAction(ticket.id, "acknowledge-cancel")}
                       >
@@ -251,10 +238,10 @@ export function KitchenShellPanel() {
                       </button>
                     )}
                   </div>
-                </li>
+                </article>
               );
             })}
-          </ul>
+          </div>
         )}
       </section>
     </div>

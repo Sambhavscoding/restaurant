@@ -85,71 +85,83 @@ export function GuestJoinCard() {
 
   if (loading) {
     return (
-      <div className="card">
-        <p>Checking table QR...</p>
-      </div>
+      <article className="auth-card">
+        <p className="meta">Checking table QR...</p>
+      </article>
     );
   }
 
   if (joined) {
     return (
-      <div className="card" style={{ display: "grid", gap: "0.75rem" }}>
-        <span className="badge badge-ok">Controller for Table {joined.guestSession.tableNumber}</span>
-        <h2>Welcome to {info?.restaurantName ?? "your table"}</h2>
-        <p style={{ color: "var(--muted)" }}>
-          You are the controlling guest for this table session. Only your device can browse, edit the cart, submit orders, and pay the bill.
-        </p>
-        {joined.primaryDinerChanged && (
-          <p className="badge badge-warn">
-            Primary phone number was updated to your number for this session.
+      <article className="auth-card">
+        <div style={{ display: "flex", flexDirection: "column", gap: "12px", alignItems: "flex-start" }}>
+          <span className="pill pill-green">
+            Controller for Table {joined.guestSession.tableNumber}
+          </span>
+          <h1 style={{ fontSize: "24px", fontWeight: 700, letterSpacing: "-0.3px", lineHeight: "32px" }}>
+            Welcome to {info?.restaurantName ?? "your table"}
+          </h1>
+          <p style={{ fontSize: "14px", color: "var(--muted)", lineHeight: "20px" }}>
+            You are the controlling guest for this table session. Only your device can browse, edit the cart, submit orders, and pay the bill.
           </p>
+        </div>
+        {joined.primaryDinerChanged && (
+          <div className="alert alert-amber">
+            Primary phone number was updated to your number for this session.
+          </div>
         )}
-        <Link href="/table/menu" className="btn">
-          Browse Menu &amp; Order &rarr;
+        <Link href="/table/menu" className="btn btn-primary btn-lg btn-full">
+          Browse Menu &amp; Order
         </Link>
-      </div>
+      </article>
     );
   }
 
   return (
-    <div className="card" style={{ display: "grid", gap: "0.85rem" }}>
-      {info && (
-        <div>
-          <span className="badge badge-ok">Table {info.tableNumber}</span>
-          <h2 style={{ marginTop: "0.4rem" }}>{info.restaurantName}</h2>
+    <article className="auth-card">
+      <div style={{ display: "flex", flexDirection: "column", gap: "8px", alignItems: "flex-start" }}>
+        {info && (
+          <span className="pill pill-green">Table {info.tableNumber}</span>
+        )}
+        <h1 style={{ fontSize: "26px", fontWeight: 700, letterSpacing: "-0.35px", lineHeight: "34px" }}>
+          {info ? info.restaurantName : "Join Table"}
+        </h1>
+        <p style={{ fontSize: "14px", color: "var(--muted)", lineHeight: "20px" }}>
+          Enter the 4-digit code provided by your waiter to start ordering.
+        </p>
+      </div>
+
+      {error && <div className="alert alert-error">{error}</div>}
+
+      {info && !info.sessionActive && (
+        <div className="alert alert-amber">
+          Your waiter hasn&apos;t opened this table session yet. Please ask your waiter to seat you and provide the 4-digit table code.
         </div>
       )}
 
-      {error && <p className="badge badge-warn">{error}</p>}
-
-      {info && !info.sessionActive && (
-        <p style={{ color: "var(--muted)" }}>
-          Your waiter hasn&apos;t opened this table session yet. Please ask your waiter to seat you and provide the 4-digit table code.
-        </p>
-      )}
-
       {info?.sessionActive && info.hasController && (
-        <p className="badge badge-warn">
+        <div className="alert alert-amber">
           This table is already being ordered by another guest. Please ask them or call a waiter.
-        </p>
+        </div>
       )}
 
       {info?.isLocked && (
-        <p className="badge badge-warn">
+        <div className="alert alert-error">
           New joins are temporarily locked for this table. Please ask your waiter for a replacement code.
-        </p>
+        </div>
       )}
 
       {info && info.sessionActive && !info.hasController && !info.isLocked && (
-        <form onSubmit={handleJoin} style={{ display: "grid", gap: "0.75rem" }}>
+        <form onSubmit={handleJoin} style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
           {info.claimWindowOpen && (
-            <p className="badge badge-ok">
+            <div className="alert alert-success">
               Control transfer window is open — enter the 4-digit code and your phone number to claim control.
-            </p>
+            </div>
           )}
-          <label style={{ display: "grid", gap: "0.3rem" }}>
-            <span>4-Digit Table Code (from your waiter)</span>
+          <label className="field">
+            <span className="field-label">4-Digit Table Code (from your waiter)</span>
             <input
+              className="input mono"
               type="text"
               inputMode="numeric"
               pattern="\d{4}"
@@ -157,29 +169,30 @@ export function GuestJoinCard() {
               required
               value={code}
               onChange={(e) => setCode(e.target.value)}
-              placeholder="e.g. 4829"
-              style={{ padding: "0.6rem", fontSize: "1.1rem", letterSpacing: "0.2em" }}
+              placeholder="4829"
+              style={{ minHeight: "48px", fontSize: "20px", fontWeight: 600, letterSpacing: "0.25em", textAlign: "center" }}
             />
           </label>
 
-          <label style={{ display: "grid", gap: "0.3rem" }}>
-            <span>Phone Number (required for table controller)</span>
+          <label className="field">
+            <span className="field-label">Phone Number (required for table controller)</span>
             <input
+              className="input"
               type="tel"
               required
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
               placeholder="+91 98765 43210"
-              style={{ padding: "0.6rem" }}
+              style={{ minHeight: "48px" }}
             />
-            <small style={{ color: "var(--muted)" }}>{info.phoneNotice}</small>
+            <span className="meta" style={{ fontSize: "12px" }}>{info.phoneNotice}</span>
           </label>
 
-          <button type="submit" className="btn" disabled={submitting}>
+          <button type="submit" className="btn btn-primary btn-lg btn-full" disabled={submitting}>
             {submitting ? "Claiming Control..." : "Join & Control Table"}
           </button>
         </form>
       )}
-    </div>
+    </article>
   );
 }
