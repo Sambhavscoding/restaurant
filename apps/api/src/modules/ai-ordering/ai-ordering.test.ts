@@ -469,3 +469,156 @@ test("Mutton browse, spelling variants, multilingual queries, portion disambigua
   assert.ok(extRes.reply.includes("Mutton Biryani (Full)"));
   assert.ok(extRes.quickReplies && extRes.quickReplies.length === 4);
 });
+
+import { findUnavailableIngredientMatches } from "../menu/menu-search.js";
+
+test("Ingredient queries never match description-only chicken dishes; handle no-mutton and sold-out mutton", async () => {
+  const now = new Date().toISOString();
+  const catSides: MenuCategoryDto = {
+    id: "cat-sides-only",
+    restaurantId: REST_ID,
+    nameEn: "SIDE DISHES",
+    nameHi: null,
+    nameBn: null,
+    sortOrder: 1,
+    isActive: true,
+    createdAt: now,
+  };
+
+  const mkSide = (idx: number, nameEn: string, isAvailable = true): MenuItemDto => ({
+    id: `33333333-3333-4333-8333-9000000000${String(idx).padStart(2, "0")}`,
+    restaurantId: REST_ID,
+    categoryId: catSides.id,
+    nameEn,
+    nameHi: null,
+    nameBn: null,
+    descriptionEn: "Side dish with chicken or mutton.",
+    descriptionHi: null,
+    descriptionBn: null,
+    descriptionIsAi: true,
+    pricePaise: 15000,
+    prepMinutes: 15,
+    dietaryTag: "non_veg",
+    allergenTags: [],
+    allergenVerified: false,
+    allergenVerifiedBy: null,
+    allergenVerifiedByName: null,
+    allergenVerifiedAt: null,
+    searchAliases: [],
+    isAvailable,
+    isActive: true,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const chickenSides = [
+    mkSide(1, "Chicken Begum Bahar (4Pc.)"),
+    mkSide(2, "ChickeN Bharta (Full)"),
+    mkSide(3, "Chicken Bharta (Half)"),
+    mkSide(4, "Chicken Butter Masala(4Pc.)"),
+    mkSide(5, "Chicken Kasha (2Pc.)"),
+    mkSide(6, "Chicken Kasha (4Pc.)"),
+    mkSide(7, "Chicken Tikka Masala(4Pc.)"),
+  ];
+
+  const exactMsg = "i want to eat something in mutton can you suggest me some";
+
+  // 1. Description-only match never qualifies for an ingredient query
+  assert.deepEqual(
+    searchAvailableMenuItems(chickenSides, exactMsg, [], [catSides]),
+    []
+  );
+
+  // 2. Helper builds service from any MenuItemDto[]
+  const makeSvc = (allItems: MenuItemDto[]) => {
+    const toPub = (m: MenuItemDto): PublicMenuItemDto => ({
+      id: m.id,
+      restaurantId: m.restaurantId,
+      categoryId: m.categoryId,
+      nameEn: m.nameEn,
+      nameHi: m.nameHi,
+      nameBn: m.nameBn,
+      descriptionEn: m.descriptionEn,
+      descriptionHi: m.descriptionHi,
+      descriptionBn: m.descriptionBn,
+      pricePaise: m.pricePaise,
+      prepMinutes: m.prepMinutes,
+      dietaryTag: m.dietaryTag,
+      verifiedAllergenTags: [],
+      allergenVerified: false,
+      searchAliases: m.searchAliases,
+    });
+    return new AiOrderingService(
+      {
+        getPublicMenu: async () => ({
+          restaurantId: REST_ID,
+          categories: [catSides],
+          items: allItems.filter((i) => i.isActive && i.isAvailable).map(toPub),
+        }),
+        searchPublicMenu: async (_opts: unknown, q: string) => {
+          const matched = searchAvailableMenuItems(allItems, q, [], [catSides]).map(toPub);
+          return {
+            restaurantId: REST_ID,
+            query: q,
+            items: matched,
+            unavailableIngredientMatches:
+              matched.length === 0 ? findUnavailableIngredientMatches(allItems, q, [catSides]) : [],
+          };
+        },
+      } as never,
+      { createProposal: async () => ({}) } as never,
+      new DummyBenchmarkAiAdapter()
+    );
+  };
+
+  // No mutton items at all: must NOT return chicken as a match
+  const noMuttonSvc = makeSvc(chickenSides);
+  const noMuttonRes = await noMuttonSvc.handleChat(REST_ID, `${SESSION_ID}-nomutton`, {
+    message: exactMsg,
+    language: "en",
+    baseCartVersion: 0,
+  });
+  assert.equal(noMuttonRes.intent, "menu_query");
+  assert.ok(!noMuttonRes.reply.startsWith("Here are the matching dishes:"));
+  assert.ok(noMuttonRes.reply.includes("don't have mutton dishes available right now"));
+
+  // Sold-out mutton items: says sold out instead of pretending there are none
+  const soldOutSvc = makeSvc([
+    ...chickenSides,
+    mkSide(8, "Mutton Kasha (2Pc.)", false),
+    mkSide(9, "Mutton Kasha (4Pc.)", false),
+  ]);
+  const soldOutRes = await soldOutSvc.handleChat(REST_ID, `${SESSION_ID}-soldout`, {
+    message: exactMsg,
+    language: "en",
+    baseCartVersion: 0,
+  });
+  assert.equal(soldOutRes.intent, "menu_query");
+  assert.ok(soldOutRes.reply.includes("Mutton Kasha (2Pc.)"));
+  assert.ok(soldOutRes.reply.includes("sold out right now"));
+
+  // Available mutton items alongside chicken items with "mutton" in description: returns ONLY mutton
+  const withMuttonSvc = makeSvc([
+    ...chickenSides,
+    mkSide(8, "Mutton Kasha (2Pc.)", true),
+    mkSide(9, "Mutton Kasha (4Pc.)", true),
+  ]);
+  const withMuttonRes = await withMuttonSvc.handleChat(REST_ID, `${SESSION_ID}-withmutton`, {
+    message: exactMsg,
+    language: "en",
+    baseCartVersion: 0,
+  });
+  assert.equal(withMuttonRes.intent, "menu_query");
+  assert.ok(withMuttonRes.reply.includes("Mutton Kasha (2Pc.)"));
+  assert.ok(withMuttonRes.reply.includes("Mutton Kasha (4Pc.)"));
+  assert.ok(!withMuttonRes.reply.includes("Chicken"));
+
+  // More than 6 chicken items: lists 6 and mentions how many more
+  const moreChickenRes = await withMuttonSvc.handleChat(REST_ID, `${SESSION_ID}-morechk`, {
+    message: "chicken",
+    language: "en",
+    baseCartVersion: 0,
+  });
+  assert.equal(moreChickenRes.intent, "menu_query");
+  assert.ok(moreChickenRes.reply.includes("and 1 more"));
+});

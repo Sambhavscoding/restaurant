@@ -19,6 +19,8 @@ import {
 } from "@restaurant/shared";
 import { withTenantTransaction, type QueryableClient } from "../../db/tenant-context.js";
 import {
+  extractQueriedMainIngredients,
+  findUnavailableIngredientMatches,
   MenuValidationError,
   normalizeAllergenTags,
   normalizeMenuText,
@@ -369,10 +371,17 @@ export class MenuService {
     const matched = searchAvailableMenuItems(items, query, excludeAllergens, categories).map(
       toPublicMenuItem
     );
+    const queriedIngredients = extractQueriedMainIngredients(query);
+    const unavailableIngredientMatches =
+      matched.length === 0 && queriedIngredients.length > 0
+        ? findUnavailableIngredientMatches(items, query, categories)
+        : [];
     return {
       restaurantId,
       query,
       items: matched,
+      queriedIngredients,
+      unavailableIngredientMatches,
     };
   }
 

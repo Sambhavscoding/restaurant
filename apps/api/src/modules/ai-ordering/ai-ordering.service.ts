@@ -21,6 +21,7 @@ import type {
   AiMetricsService,
 } from "./ai-metrics.service.js";
 import { containsAllergyMention } from "./allergy-detector.js";
+import { extractQueriedMainIngredients } from "../menu/menu-search.js";
 import { verifyProposalAgainstMessage } from "./proposal-verifier.js";
 import {
   buildProposeCartReply,
@@ -592,6 +593,9 @@ export class AiOrderingService {
         MAX_RETRIEVED_ITEMS
       );
       const availableCategories = (publicMenu.categories ?? []).map((c) => c.nameEn);
+      const queriedIngredients =
+        searchRes.queriedIngredients ?? extractQueriedMainIngredients(message);
+      const unavailableIngredientMatches = searchRes.unavailableIngredientMatches ?? [];
       const allowedById = new Map(publicMenu.items.map((item) => [item.id, item]));
 
       let modelTimedOut = false;
@@ -606,6 +610,8 @@ export class AiOrderingService {
             retrievedMenuItems: retrieved,
             availableCategories,
             noSearchMatches,
+            queriedIngredients,
+            unavailableIngredientMatches,
           }),
           new Promise<never>((_resolve, reject) =>
             setTimeout(() => reject(new Error("AI_MODEL_TIMEOUT")), this.modelTimeoutMs)
@@ -739,6 +745,26 @@ export class AiOrderingService {
       let finalReply = modelOutput.reply;
       let verifierClarified = false;
 
+      // If a queried ingredient exists only as sold-out/inactive, report it plainly
+      if (
+        noSearchMatches &&
+        unavailableIngredientMatches.length > 0 &&
+        validOps.length === 0
+      ) {
+        finalIntent = "menu_query";
+        const soldOut = unavailableIngredientMatches
+          .filter((u) => u.reason === "sold_out")
+          .slice(0, 4)
+          .map((u) => u.nameEn);
+        finalReply =
+          soldOut.length > 0
+            ? `${soldOut.join(", ")} is sold out right now.`
+            : `${unavailableIngredientMatches
+                .slice(0, 4)
+                .map((u) => u.nameEn)
+                .join(", ")} is currently unavailable.`;
+      }
+
       // Never return "not sure" fallback from an external model when retrieval found matching dishes
       if (
         this.adapter.providerName !== "dummy_benchmark" &&
@@ -751,7 +777,10 @@ export class AiOrderingService {
           .slice(0, 6)
           .map((i) => `${i.nameEn} (₹${Math.round(i.pricePaise / 100)})`)
           .join(", ");
-        finalReply = `Here are the matching dishes: ${preview}. Which one would you like to add?`;
+        const remaining = searchRes.items.length - 6;
+        const moreSuffix =
+          remaining > 0 ? ` (and ${remaining} more — ask to narrow down)` : "";
+        finalReply = `Here are the matching dishes: ${preview}${moreSuffix}. Which one would you like to add?`;
       }
 
       if (modelOutput.intent === "propose_cart" && validOps.length > 0) {

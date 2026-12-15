@@ -1,4 +1,8 @@
-import type { MenuCategoryDto, MenuItemDto } from "@restaurant/shared";
+import type {
+  MenuCategoryDto,
+  MenuItemDto,
+  UnavailableIngredientMatch,
+} from "@restaurant/shared";
 
 export const MAX_SEARCH_ALIASES = 15;
 export const MAX_ALIAS_LENGTH = 40;
@@ -49,8 +53,15 @@ const FOOD_SPELLING_CANONICAL: Record<string, string> = {
   veg: "veg",
 };
 
+export const MAIN_INGREDIENT_WORDS = new Set([
+  "mutton", "chicken", "fish", "prawn", "prawns", "shrimp", "egg", "eggs",
+  "paneer", "lamb", "beef", "pork", "crab", "lobster", "duck", "goat",
+  "मटन", "चिकन", "मछली", "झींगा", "अंडा", "पनीर",
+  "মাটন", "চিকেন", "মাছ", "চিংড়ি", "ডিম", "পনির",
+]);
+
 const SEARCH_STOP_WORDS = new Set([
-  "hey", "hi", "hello", "i", "want", "to", "have", "something", "with",
+  "hey", "hi", "hello", "i", "want", "to", "have", "eat", "something", "with",
   "what", "do", "you", "in", "for", "anything", "some", "please", "pls",
   "give", "me", "add", "order", "would", "like", "can", "get", "any",
   "of", "on", "the", "a", "an", "is", "are", "there", "show", "list",
@@ -58,6 +69,21 @@ const SEARCH_STOP_WORDS = new Set([
   "wala", "wali", "wale", "kuch", "chahiye", "hai", "kya", "mein", "me",
   "একটা", "কিছু", "দাও", "চাই", "कुछ", "चाहिए",
 ]);
+
+export function extractQueriedMainIngredients(rawQuery: string): string[] {
+  const q = normalizeMenuText(rawQuery);
+  if (!q) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const rawTok of q.split(" ")) {
+    const tok = canonicalizeFoodToken(rawTok);
+    if (tok && MAIN_INGREDIENT_WORDS.has(tok) && !seen.has(tok)) {
+      seen.add(tok);
+      out.push(tok);
+    }
+  }
+  return out;
+}
 
 export function canonicalizeFoodToken(token: string): string {
   return FOOD_SPELLING_CANONICAL[token] ?? token;
@@ -209,6 +235,7 @@ export function searchAvailableMenuItems(
     return [];
   }
 
+  const queriedIngredients = extractQueriedMainIngredients(rawQuery);
   const scored: Array<{ rank: number; tokenHits: number; item: MenuItemDto }> = [];
 
   for (const item of dietaryFiltered) {
@@ -241,6 +268,17 @@ export function searchAvailableMenuItems(
       ...secondaryCandidates.flatMap((c) => c.split(" ")),
     ]);
 
+    // For main-ingredient queries (e.g. "mutton", "chicken"), an item qualifies ONLY if
+    // the ingredient appears in its name, verified/owner alias, or category — never description-only.
+    if (queriedIngredients.length > 0) {
+      const hasPrimaryIngredient = queriedIngredients.some(
+        (ing) => primaryTokenSet.has(ing) || primaryCandidates.some((c) => c.includes(ing))
+      );
+      if (!hasPrimaryIngredient) {
+        continue;
+      }
+    }
+
     const primaryHits = meaningfulTokens.filter((t) =>
       primaryTokenSet.has(t) || primaryCandidates.some((c) => c.includes(t))
     ).length;
@@ -260,16 +298,17 @@ export function searchAvailableMenuItems(
       rank = 2;
     } else if (
       primaryHits === meaningfulTokens.length ||
-      primaryCandidates.some((c) => c.includes(canonicalQ) || (cleanQ && c.includes(cleanQ))) ||
-      secondaryCandidates.some((c) => c.includes(canonicalQ) || (cleanQ && c.includes(cleanQ)))
+      primaryCandidates.some((c) => c.includes(canonicalQ) || (cleanQ && c.includes(cleanQ)))
     ) {
       rank = 3;
-    } else if (totalHits > 0) {
+    } else if (primaryHits > 0) {
       rank = 4;
+    } else if (queriedIngredients.length === 0 && totalHits > 0) {
+      rank = 5;
     }
 
     if (rank !== null) {
-      scored.push({ rank, tokenHits: totalHits, item });
+      scored.push({ rank, tokenHits: primaryHits * 10 + totalHits, item });
     }
   }
 
@@ -280,4 +319,55 @@ export function searchAvailableMenuItems(
   });
 
   return scored.map((entry) => entry.item);
+}
+
+/**
+ * Finds sold-out or inactive items whose name, aliases, or category match a queried main ingredient.
+ */
+export function findUnavailableIngredientMatches(
+  items: MenuItemDto[],
+  rawQuery: string,
+  categories: MenuCategoryDto[] = []
+): UnavailableIngredientMatch[] {
+  const queriedIngredients = extractQueriedMainIngredients(rawQuery);
+  if (queriedIngredients.length === 0) return [];
+
+  const categoryById = new Map(categories.map((c) => [c.id, c]));
+  const hasCategories = categories.length > 0;
+  const matches: UnavailableIngredientMatch[] = [];
+
+  for (const item of items) {
+    const cat = categoryById.get(item.categoryId);
+    const catActive = !hasCategories || Boolean(cat?.isActive);
+    const isCurrentlyAvailable = item.isActive && item.isAvailable && catActive;
+    if (isCurrentlyAvailable) continue;
+
+    const primaryCandidates = [
+      item.nameEn,
+      item.nameHi ?? "",
+      item.nameBn ?? "",
+      ...item.searchAliases,
+      cat?.nameEn ?? "",
+      cat?.nameHi ?? "",
+      cat?.nameBn ?? "",
+    ]
+      .map(normalizeMenuText)
+      .filter(Boolean)
+      .map(canonicalizePhrase);
+
+    const primaryTokenSet = new Set(primaryCandidates.flatMap((c) => c.split(" ")));
+    const hasIngredient = queriedIngredients.some(
+      (ing) => primaryTokenSet.has(ing) || primaryCandidates.some((c) => c.includes(ing))
+    );
+    if (!hasIngredient) continue;
+
+    matches.push({
+      nameEn: item.nameEn,
+      nameHi: item.nameHi,
+      nameBn: item.nameBn,
+      reason: !item.isActive || !catActive ? "inactive" : "sold_out",
+    });
+  }
+
+  return matches.sort((a, b) => a.nameEn.localeCompare(b.nameEn));
 }
