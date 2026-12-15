@@ -47,7 +47,7 @@ test(
     const admin = await createAdminClient(TEST_DB_URL!);
     try {
       await resetTestDatabase(admin);
-      await applyMigrations(admin, { from: 1, upTo: 18 });
+      await applyMigrations(admin);
 
       await admin.query(
         `INSERT INTO restaurants (id, slug, name) VALUES ($1, 'scenario-bistro', 'Scenario Bistro')`,
@@ -648,6 +648,7 @@ test(
           const REST_B = "44444444-4444-4444-8444-444444444444";
           const STAFF_B = "44444444-4444-4444-8444-444444444445";
           let staffAId = "";
+          let dinerAId = "";
           const adminClient = await createAdminClient(TEST_DB_URL!);
           try {
             const sRes = await adminClient.query<{ id: string }>(
@@ -655,6 +656,11 @@ test(
               [RESTAURANT_ID]
             );
             staffAId = sRes.rows[0]!.id;
+            const dRes = await adminClient.query<{ id: string }>(
+              `SELECT id FROM primary_diners WHERE restaurant_id = $1 LIMIT 1`,
+              [RESTAURANT_ID]
+            );
+            dinerAId = dRes.rows[0]!.id;
             await adminClient.query(
               `INSERT INTO restaurants (id, slug, name) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING`,
               [REST_B, "tenant-b-chat", "Tenant B Kitchen"]
@@ -784,7 +790,6 @@ test(
 
           // Verify chat path against real Postgres session
           const sessionChat = "88888888-8888-4888-8888-888888888899";
-          const dinerChat = "88888888-8888-4888-8888-888888888898";
           const tableChat = "88888888-8888-4888-8888-888888888897";
           await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
             await client.query(
@@ -794,8 +799,8 @@ test(
             );
             await client.query(
               `INSERT INTO table_sessions (id, restaurant_id, table_id, join_code, primary_diner_id)
-               VALUES ($1, $2, $3, '9999', $4)`,
-              [sessionChat, RESTAURANT_ID, tableChat, dinerChat]
+               VALUES ($1, $2, $3, '7359', $4)`,
+              [sessionChat, RESTAURANT_ID, tableChat, dinerAId]
             );
           });
 
