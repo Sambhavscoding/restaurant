@@ -682,6 +682,11 @@ export interface AiChatRequest {
   history?: AiChatHistoryTurn[];
 }
 
+export interface AiChatQuickReply {
+  label: string;
+  message: string;
+}
+
 export interface AiChatResponse {
   intent: AiChatIntent;
   language: SupportedLanguage;
@@ -689,6 +694,7 @@ export interface AiChatResponse {
   proposal: CartProposalDto | null;
   allergyNotice: string | null;
   fallbackToTapMenu: boolean;
+  quickReplies?: AiChatQuickReply[];
 }
 
 export type AiMetricOutcome =

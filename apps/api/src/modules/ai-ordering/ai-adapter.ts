@@ -1,10 +1,11 @@
-import type {
-  AiChatHistoryTurn,
-  AiChatIntent,
-  PublicMenuItemDto,
-  SupportedLanguage,
+import {
+  stripPieceCountSuffix,
+  type AiChatHistoryTurn,
+  type AiChatIntent,
+  type PublicMenuItemDto,
+  type SupportedLanguage,
 } from "@restaurant/shared";
-import { normalizeMenuText } from "../menu/menu-search.js";
+import { canonicalizeFoodToken, normalizeMenuText } from "../menu/menu-search.js";
 
 export interface AiModelInput {
   language: SupportedLanguage;
@@ -15,6 +16,8 @@ export interface AiModelInput {
    * Never includes phone numbers, consent, payment, or audit records.
    */
   retrievedMenuItems: PublicMenuItemDto[];
+  availableCategories?: string[];
+  noSearchMatches?: boolean;
 }
 
 export interface AiModelCandidateItem {
@@ -82,18 +85,25 @@ const ALLERGY_PATTERNS = [
 const ORDER_ACTION_WORDS = [
   "add",
   "order",
-  "want",
   "please",
   "chahiye",
   "dena",
   "lao",
-  "do",
   "dao",
-  "chai",
   "चाहिए",
   "দাও",
   "অর্ডার",
 ];
+
+const BROWSE_STOP_WORDS = new Set([
+  "hey", "hi", "hello", "i", "want", "to", "have", "something", "with",
+  "what", "do", "you", "in", "for", "anything", "some", "please", "pls",
+  "give", "me", "add", "order", "would", "like", "can", "get", "any",
+  "of", "on", "the", "a", "an", "is", "are", "there", "show", "list",
+  "menu", "dish", "dishes", "item", "items", "recommend", "suggest",
+  "wala", "wali", "wale", "kuch", "chahiye", "hai", "kya", "mein", "me",
+  "একটা", "কিছু", "দাও", "চাই", "कुछ", "चाहिए",
+]);
 
 function localizedRefusal(language: SupportedLanguage): string {
   switch (language) {
@@ -121,16 +131,31 @@ function localizedAllergyReply(language: SupportedLanguage): string {
   }
 }
 
-function localizedUncertainReply(language: SupportedLanguage): string {
+function localizedUncertainReply(
+  language: SupportedLanguage,
+  availableCategories?: string[]
+): string {
+  const cats =
+    availableCategories && availableCategories.length > 0
+      ? availableCategories.slice(0, 6).join(", ")
+      : "";
   switch (language) {
     case "hi":
-      return "मुझे यकीन नहीं है। कृपया टैप-मेन्यू से चुनें या वेटर से मदद लें।";
+      return cats
+        ? `मुझे उस डिश से मिलता कोई विकल्प नहीं मिला। उपलब्ध श्रेणियाँ: ${cats}।`
+        : "मुझे यकीन नहीं है। कृपया टैप-मेन्यू से चुनें या वेटर से मदद लें।";
     case "bn":
-      return "আমি নিশ্চিত নই। অনুগ্রহ করে ট্যাপ-মেনু ব্যবহার করুন বা ওয়েটারের সাহায্য নিন।";
+      return cats
+        ? `আমি এই খাবারের সাথে মিল খুঁজে পাইনি। উপলব্ধ বিভাগ: ${cats}।`
+        : "আমি নিশ্চিত নই। অনুগ্রহ করে ট্যাপ-মেনু ব্যবহার করুন বা ওয়েটারের সাহায্য নিন।";
     case "hinglish":
-      return "Mujhe sure nahi hai. Please tap-menu se select karein ya waiter se help lein.";
+      return cats
+        ? `Mujhe isse match karti dish nahi mili. Available categories: ${cats}.`
+        : "Mujhe sure nahi hai. Please tap-menu se select karein ya waiter se help lein.";
     default:
-      return "I'm not sure I matched that dish. Please use the tap-to-order menu or ask your waiter.";
+      return cats
+        ? `I'm not sure I matched that dish. Available categories: ${cats}.`
+        : "I'm not sure I matched that dish. Please use the tap-to-order menu or ask your waiter.";
   }
 }
 
@@ -139,6 +164,15 @@ function extractQuantity(text: string): number {
   if (!match) return 1;
   const n = Number.parseInt(match[1]!, 10);
   return Number.isInteger(n) && n >= 1 && n <= 20 ? n : 1;
+}
+
+function stripPortionOrSizeSuffix(name: string): string {
+  return stripPieceCountSuffix(name)
+    .replace(
+      /\s*\(\s*(?:\d+\s*pcs?\.?|full|half|quarter|regular|small|medium|large)\s*\)\s*$/i,
+      ""
+    )
+    .trim();
 }
 
 function localizedItemName(item: PublicMenuItemDto, language: SupportedLanguage): string {
@@ -185,48 +219,111 @@ export class DummyBenchmarkAiAdapter implements AiOrderingModelAdapter {
       };
     }
 
-    const matchedItems = input.retrievedMenuItems.filter((item) => {
-      const haystacks = [
-        normalizeMenuText(item.nameEn),
-        normalizeMenuText(item.nameHi ?? ""),
-        normalizeMenuText(item.nameBn ?? ""),
-        ...item.searchAliases.map((a) => normalizeMenuText(a)),
-      ].filter(Boolean);
-      return haystacks.some(
-        (h) => normalized.includes(h) || h.split(" ").some((tok) => tok.length >= 3 && normalized.includes(tok))
-      );
-    });
-
-    if (matchedItems.length === 0) {
-      if (input.retrievedMenuItems.length > 0 && (normalized.includes("menu") || normalized.includes("veg") || normalized.includes("jain"))) {
-        const preview = input.retrievedMenuItems
-          .slice(0, 3)
-          .map((i) => `${localizedItemName(i, input.language)} (₹${(i.pricePaise / 100).toFixed(0)})`)
-          .join(", ");
-        return {
-          intent: "menu_query",
-          reply: `${preview}`,
-          candidates: [],
-          allergyMentioned: false,
-          uncertain: false,
-        };
-      }
-
+    if (input.noSearchMatches) {
       return {
         intent: "uncertain",
-        reply: localizedUncertainReply(input.language),
+        reply: localizedUncertainReply(input.language, input.availableCategories),
         candidates: [],
         allergyMentioned: false,
         uncertain: true,
       };
     }
 
-    const topItem = matchedItems[0]!;
-    const wantsOrder = ORDER_ACTION_WORDS.some(
-      (w) => normalized.includes(w) || lowerRaw.includes(w)
+    const queryTokens = normalized
+      .split(" ")
+      .map(canonicalizeFoodToken)
+      .filter((t) => t && !BROWSE_STOP_WORDS.has(t) && !/^\d{1,2}$/.test(t));
+
+    const wantsJainOnly = /\bjain\b/.test(normalized);
+    const wantsVegOnly =
+      (/\b(?:veg|veggie|vegetarian)\b/.test(normalized) && !/\bnon\s*veg\b/.test(normalized)) ||
+      /शाकाहारी|নিরামিষ/.test(normalized);
+
+    const eligibleItems = input.retrievedMenuItems.filter((item) => {
+      if (wantsJainOnly) return item.dietaryTag === "jain";
+      if (wantsVegOnly) return item.dietaryTag === "veg" || item.dietaryTag === "jain";
+      return true;
+    });
+
+    const nonDietaryTokens = queryTokens.filter(
+      (t) => !((wantsVegOnly || wantsJainOnly) && (t === "veg" || t === "jain"))
     );
 
-    if (wantsOrder) {
+    const scoredMatches = eligibleItems
+      .map((item) => {
+        const haystacks = [
+          normalizeMenuText(item.nameEn),
+          normalizeMenuText(item.nameHi ?? ""),
+          normalizeMenuText(item.nameBn ?? ""),
+          ...item.searchAliases.map((a) => normalizeMenuText(a)),
+          normalizeMenuText(item.descriptionEn ?? ""),
+        ]
+          .filter(Boolean)
+          .map((h) => h.split(" ").map(canonicalizeFoodToken).join(" "));
+
+        const tokenSet = new Set(haystacks.flatMap((h) => h.split(" ")));
+        const hits = nonDietaryTokens.filter(
+          (tok) => tokenSet.has(tok) || haystacks.some((h) => h.includes(tok))
+        ).length;
+        return { item, hits };
+      })
+      .filter((entry) => (nonDietaryTokens.length === 0 ? true : entry.hits > 0))
+      .sort((a, b) => b.hits - a.hits || a.item.nameEn.localeCompare(b.item.nameEn));
+
+    const matchedItems = scoredMatches.map((e) => e.item);
+
+    if (matchedItems.length === 0) {
+      return {
+        intent: "uncertain",
+        reply: localizedUncertainReply(input.language, input.availableCategories),
+        candidates: [],
+        allergyMentioned: false,
+        uncertain: true,
+      };
+    }
+
+    const topScore = scoredMatches[0]!.hits;
+    const topTiedItems = scoredMatches.filter((e) => e.hits === topScore).map((e) => e.item);
+    const topItem = topTiedItems[0]!;
+
+    const isBrowsePhrase =
+      /\b(?:something|anything|what do you have|suggest|recommend|options|list|show)\b/i.test(
+        normalized
+      ) || /\b(?:kuch|wala|wali|wale)\b/i.test(normalized);
+
+    const hasExplicitOrderWord =
+      !isBrowsePhrase &&
+      (ORDER_ACTION_WORDS.some((w) => normalized.includes(w) || lowerRaw.includes(w)) ||
+        (/\bwant\b/i.test(normalized) && !/\b(?:something|anything)\b/i.test(normalized)));
+
+    const sameBasePortionVariants = topTiedItems.filter(
+      (i) =>
+        normalizeMenuText(stripPortionOrSizeSuffix(i.nameEn)) ===
+        normalizeMenuText(stripPortionOrSizeSuffix(topItem.nameEn))
+    );
+
+    if (hasExplicitOrderWord && sameBasePortionVariants.length > 1) {
+      const portionsList = sameBasePortionVariants
+        .map((i) => `${localizedItemName(i, input.language)} (₹${Math.round(i.pricePaise / 100)})`)
+        .join(", ");
+      const reply =
+        input.language === "hi"
+          ? `कौन सा पोर्शन चाहिए? ${portionsList}`
+          : input.language === "bn"
+            ? `কোন পোরশন নেবেন? ${portionsList}`
+            : input.language === "hinglish"
+              ? `Kaunsa portion chahiye? ${portionsList}`
+              : `Which portion would you like? ${portionsList}`;
+      return {
+        intent: "menu_query",
+        reply,
+        candidates: [],
+        allergyMentioned: false,
+        uncertain: false,
+      };
+    }
+
+    if (hasExplicitOrderWord) {
       const qty = extractQuantity(normalized);
       const label = localizedItemName(topItem, input.language);
       const reply =
@@ -247,10 +344,35 @@ export class DummyBenchmarkAiAdapter implements AiOrderingModelAdapter {
       };
     }
 
-    const label = localizedItemName(topItem, input.language);
+    const displayItems = topScore >= 2 ? topTiedItems : matchedItems;
+
+    if (displayItems.length > 1) {
+      const preview = displayItems
+        .slice(0, 6)
+        .map((i) => `${localizedItemName(i, input.language)} (₹${Math.round(i.pricePaise / 100)})`)
+        .join(", ");
+      const reply =
+        input.language === "hi"
+          ? `ये विकल्प उपलब्ध हैं: ${preview}। इनमें से कौन-सा जोड़ें?`
+          : input.language === "bn"
+            ? `এই পদগুলো আছে: ${preview}। কোনটি যোগ করব?`
+            : input.language === "hinglish"
+              ? `Yeh options available hain: ${preview}. Inmein se kaunsa add karoon?`
+              : `Here are the matching dishes: ${preview}. Which one would you like to add?`;
+      return {
+        intent: "menu_query",
+        reply,
+        candidates: [],
+        allergyMentioned: false,
+        uncertain: false,
+      };
+    }
+
+    const displayItem = displayItems[0]!;
+    const label = localizedItemName(displayItem, input.language);
     return {
       intent: "menu_query",
-      reply: `${label} — ₹${(topItem.pricePaise / 100).toFixed(2)} (${topItem.dietaryTag})`,
+      reply: `${label} — ₹${Math.round(displayItem.pricePaise / 100)} (${displayItem.dietaryTag}). Would you like to add it?`,
       candidates: [],
       allergyMentioned: false,
       uncertain: false,

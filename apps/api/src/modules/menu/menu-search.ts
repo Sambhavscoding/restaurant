@@ -1,4 +1,4 @@
-import type { MenuItemDto } from "@restaurant/shared";
+import type { MenuCategoryDto, MenuItemDto } from "@restaurant/shared";
 
 export const MAX_SEARCH_ALIASES = 15;
 export const MAX_ALIAS_LENGTH = 40;
@@ -15,16 +15,60 @@ export class MenuValidationError extends Error {
 
 /**
  * Normalizes menu text / Hinglish queries by NFKD-decomposing diacritics,
- * lowercasing, removing punctuation, and collapsing whitespace.
+ * lowercasing, removing punctuation (while preserving Indic combining marks),
+ * and collapsing whitespace.
  */
 export function normalizeMenuText(value: string): string {
   return value
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+const FOOD_SPELLING_CANONICAL: Record<string, string> = {
+  biriyani: "biryani",
+  briyani: "biryani",
+  biryani: "biryani",
+  tanduri: "tandoori",
+  tandoori: "tandoori",
+  kabab: "kabab",
+  kebab: "kabab",
+  kosha: "kasha",
+  kasha: "kasha",
+  mughli: "mughlai",
+  mughlai: "mughlai",
+  parota: "paratha",
+  paratha: "paratha",
+  polao: "pulao",
+  pulao: "pulao",
+  vegetarian: "veg",
+  veggie: "veg",
+  veg: "veg",
+};
+
+const SEARCH_STOP_WORDS = new Set([
+  "hey", "hi", "hello", "i", "want", "to", "have", "something", "with",
+  "what", "do", "you", "in", "for", "anything", "some", "please", "pls",
+  "give", "me", "add", "order", "would", "like", "can", "get", "any",
+  "of", "on", "the", "a", "an", "is", "are", "there", "show", "list",
+  "menu", "dish", "dishes", "item", "items", "recommend", "suggest",
+  "wala", "wali", "wale", "kuch", "chahiye", "hai", "kya", "mein", "me",
+  "একটা", "কিছু", "দাও", "চাই", "कुछ", "चाहिए",
+]);
+
+export function canonicalizeFoodToken(token: string): string {
+  return FOOD_SPELLING_CANONICAL[token] ?? token;
+}
+
+function canonicalizePhrase(phrase: string): string {
+  return phrase
+    .split(" ")
+    .filter(Boolean)
+    .map(canonicalizeFoodToken)
+    .join(" ");
 }
 
 export function validateAndNormalizeAliases(raw: unknown): string[] {
@@ -96,13 +140,22 @@ export function normalizeAllergenTags(raw: unknown): string[] {
 export function searchAvailableMenuItems(
   items: MenuItemDto[],
   rawQuery: string,
-  excludeAllergens: string[] = []
+  excludeAllergens: string[] = [],
+  categories: MenuCategoryDto[] = []
 ): MenuItemDto[] {
   const q = normalizeMenuText(rawQuery);
   const excludedSet = new Set(excludeAllergens.map(normalizeMenuText).filter(Boolean));
+  const activeCategoryById = new Map<string, MenuCategoryDto>();
+  const hasCategories = categories.length > 0;
+  for (const cat of categories) {
+    if (cat.isActive) {
+      activeCategoryById.set(cat.id, cat);
+    }
+  }
 
   const eligible = items.filter((item) => {
     if (!item.isActive || !item.isAvailable) return false;
+    if (hasCategories && !activeCategoryById.has(item.categoryId)) return false;
     if (excludedSet.size > 0) {
       if (!item.allergenVerified) return false;
       for (const tag of item.allergenTags) {
@@ -118,17 +171,60 @@ export function searchAvailableMenuItems(
     return eligible;
   }
 
-  const scored: Array<{ rank: number; item: MenuItemDto }> = [];
+  const rawTokens = q.split(" ").filter(Boolean);
+  const canonicalQ = canonicalizePhrase(q);
+  const wantsJainOnly = /\bjain\b/.test(q);
+  const wantsVegOnly =
+    (/\b(?:veg|veggie|vegetarian)\b/.test(q) && !/\bnon\s*veg\b/.test(q)) ||
+    /शाकाहारी|নিরামিষ/.test(q);
 
-  for (const item of eligible) {
+  const dietaryFiltered = eligible.filter((item) => {
+    if (wantsJainOnly) return item.dietaryTag === "jain";
+    if (wantsVegOnly) return item.dietaryTag === "veg" || item.dietaryTag === "jain";
+    return true;
+  });
+
+  const meaningfulTokens = rawTokens
+    .map(canonicalizeFoodToken)
+    .filter((tok) => {
+      if (!tok || SEARCH_STOP_WORDS.has(tok)) return false;
+      if (/^\d{1,2}$/.test(tok)) return false;
+      if ((wantsVegOnly || wantsJainOnly) && (tok === "veg" || tok === "jain")) return false;
+      return true;
+    });
+
+  const cleanQ = meaningfulTokens.join(" ");
+
+  // Pure dietary browse (e.g., "something vegetarian") with no other dish keywords
+  if (meaningfulTokens.length === 0 && (wantsVegOnly || wantsJainOnly)) {
+    return [...dietaryFiltered].sort((a, b) => a.nameEn.localeCompare(b.nameEn));
+  }
+
+  // Generic "show menu" browse with no dish keywords
+  if (meaningfulTokens.length === 0 && rawTokens.some((t) => t === "menu")) {
+    return eligible;
+  }
+
+  if (meaningfulTokens.length === 0) {
+    return [];
+  }
+
+  const scored: Array<{ rank: number; tokenHits: number; item: MenuItemDto }> = [];
+
+  for (const item of dietaryFiltered) {
+    const cat = activeCategoryById.get(item.categoryId);
     const primaryCandidates = [
       item.nameEn,
       item.nameHi ?? "",
       item.nameBn ?? "",
       ...item.searchAliases,
+      cat?.nameEn ?? "",
+      cat?.nameHi ?? "",
+      cat?.nameBn ?? "",
     ]
       .map(normalizeMenuText)
-      .filter(Boolean);
+      .filter(Boolean)
+      .map(canonicalizePhrase);
 
     const secondaryCandidates = [
       item.descriptionEn ?? "",
@@ -136,28 +232,50 @@ export function searchAvailableMenuItems(
       item.descriptionBn ?? "",
     ]
       .map(normalizeMenuText)
-      .filter(Boolean);
+      .filter(Boolean)
+      .map(canonicalizePhrase);
+
+    const primaryTokenSet = new Set(primaryCandidates.flatMap((c) => c.split(" ")));
+    const allTokenSet = new Set([
+      ...primaryTokenSet,
+      ...secondaryCandidates.flatMap((c) => c.split(" ")),
+    ]);
+
+    const primaryHits = meaningfulTokens.filter((t) =>
+      primaryTokenSet.has(t) || primaryCandidates.some((c) => c.includes(t))
+    ).length;
+    const totalHits = meaningfulTokens.filter((t) =>
+      allTokenSet.has(t) ||
+      primaryCandidates.some((c) => c.includes(t)) ||
+      secondaryCandidates.some((c) => c.includes(t))
+    ).length;
 
     let rank: number | null = null;
 
-    if (primaryCandidates.some((c) => c === q)) {
+    if (primaryCandidates.some((c) => c === canonicalQ || (cleanQ && c === cleanQ))) {
       rank = 1;
-    } else if (primaryCandidates.some((c) => c.startsWith(q))) {
+    } else if (
+      primaryCandidates.some((c) => c.startsWith(canonicalQ) || (cleanQ && c.startsWith(cleanQ)))
+    ) {
       rank = 2;
     } else if (
-      primaryCandidates.some((c) => c.includes(q)) ||
-      secondaryCandidates.some((c) => c.includes(q))
+      primaryHits === meaningfulTokens.length ||
+      primaryCandidates.some((c) => c.includes(canonicalQ) || (cleanQ && c.includes(cleanQ))) ||
+      secondaryCandidates.some((c) => c.includes(canonicalQ) || (cleanQ && c.includes(cleanQ)))
     ) {
       rank = 3;
+    } else if (totalHits > 0) {
+      rank = 4;
     }
 
     if (rank !== null) {
-      scored.push({ rank, item });
+      scored.push({ rank, tokenHits: totalHits, item });
     }
   }
 
   scored.sort((a, b) => {
     if (a.rank !== b.rank) return a.rank - b.rank;
+    if (a.tokenHits !== b.tokenHits) return b.tokenHits - a.tokenHits;
     return a.item.nameEn.localeCompare(b.item.nameEn);
   });
 

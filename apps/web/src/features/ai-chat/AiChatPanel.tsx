@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   API_PATHS,
+  type AiChatQuickReply,
   type AiChatResponse,
   type CartProposalDto,
   type SupportedLanguage,
@@ -19,6 +20,7 @@ interface ChatTurn {
   proposal?: CartProposalDto | null;
   allergyNotice?: string | null;
   fallbackToTapMenu?: boolean;
+  quickReplies?: AiChatQuickReply[];
 }
 
 export function AiChatPanel() {
@@ -99,8 +101,8 @@ export function AiChatPanel() {
     }
   }
 
-  async function handleSend() {
-    const clean = message.trim();
+  async function sendChatMessage(rawText: string) {
+    const clean = rawText.trim();
     if (!clean || sendingRef.current) return;
     sendingRef.current = true;
     setSending(true);
@@ -116,7 +118,9 @@ export function AiChatPanel() {
       ...prev,
       { id: `u-${Date.now()}`, role: "user", text: clean },
     ]);
-    setMessage("");
+    if (rawText === message) {
+      setMessage("");
+    }
 
     try {
       const res = await fetch(API_PATHS.AI_CHAT, {
@@ -148,6 +152,7 @@ export function AiChatPanel() {
           proposal: chatRes.proposal,
           allergyNotice: chatRes.allergyNotice,
           fallbackToTapMenu: chatRes.fallbackToTapMenu,
+          quickReplies: chatRes.quickReplies,
         },
       ]);
       if (chatRes.intent === "allergy_question") {
@@ -314,6 +319,21 @@ export function AiChatPanel() {
                       </button>
                     </div>
                   )}
+                  {turn.quickReplies && turn.quickReplies.length > 0 && isLatestTurn && (
+                    <div style={{ marginTop: "0.5rem", display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                      {turn.quickReplies.map((qr) => (
+                        <button
+                          key={qr.message}
+                          type="button"
+                          className="btn"
+                          disabled={sending}
+                          onClick={() => void sendChatMessage(qr.message)}
+                        >
+                          + {qr.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   {turn.fallbackToTapMenu && (
                     <div style={{ marginTop: "0.4rem" }}>
                       <Link href="/table/menu" className="badge">
@@ -342,14 +362,14 @@ export function AiChatPanel() {
               placeholder="Ask about menu or say e.g. 'Add 2 Paneer Tikka'"
               style={{ padding: "0.45rem", flex: "1 1 200px", minWidth: 0 }}
               onKeyDown={(e) => {
-                if (e.key === "Enter") void handleSend();
+                if (e.key === "Enter") void sendChatMessage(message);
               }}
             />
             <button
               type="button"
               className="btn btn-primary"
               disabled={sending || !message.trim()}
-              onClick={() => void handleSend()}
+              onClick={() => void sendChatMessage(message)}
             >
               {sending ? "Sending..." : "Send"}
             </button>

@@ -10,10 +10,12 @@ import {
   assertSafeTestDatabaseUrl,
   createAdminClient,
   createAppApiUserPool,
+  listMigrationFiles,
   resetTestDatabase,
 } from "./test-db.js";
 
 const EXPECTED_PUBLIC_TABLES = [
+  "ai_chat_metrics",
   "allergy_declarations",
   "audit_events",
   "bills",
@@ -22,6 +24,7 @@ const EXPECTED_PUBLIC_TABLES = [
   "loyalty_cards",
   "marketing_consents",
   "menu_categories",
+  "menu_import_jobs",
   "menu_items",
   "order_items",
   "orders",
@@ -33,6 +36,7 @@ const EXPECTED_PUBLIC_TABLES = [
   "recovery_order_checks",
   "recovery_states",
   "recovery_table_checks",
+  "restaurant_ai_daily_usage",
   "restaurants",
   "reward_redemptions",
   "service_requests",
@@ -85,20 +89,21 @@ test("safety guard rejects live Supabase hosts and non-test databases", () => {
 const TEST_DB_URL = process.env.TEST_DATABASE_URL;
 
 test(
-  "migrations 0001-0018 apply cleanly from scratch and match the 31-table schema",
+  "all migrations apply cleanly from scratch and match the expected public schema",
   { skip: !TEST_DB_URL ? "TEST_DATABASE_URL not set" : false },
   async () => {
     const client = await createAdminClient(TEST_DB_URL!);
     try {
       await resetTestDatabase(client);
-      const applied = await applyMigrations(client, { from: 1, upTo: 18 });
-      assert.equal(applied.length, 18);
+      const allFiles = await listMigrationFiles();
+      const applied = await applyMigrations(client);
+      assert.equal(applied.length, allFiles.length);
 
       const tablesRes = await client.query<{ tablename: string }>(
         `SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename`
       );
       const actualTables = tablesRes.rows.map((r) => r.tablename);
-      assert.equal(actualTables.length, 31);
+      assert.equal(actualTables.length, EXPECTED_PUBLIC_TABLES.length);
       assert.deepEqual(actualTables, EXPECTED_PUBLIC_TABLES);
 
       for (const dropped of [
@@ -135,6 +140,7 @@ test(
     const client = await createAdminClient(TEST_DB_URL!);
     try {
       await resetTestDatabase(client);
+      // Deliberately stop at 0014 to seed legacy tables before data-copying migrations 0015-0017
       const preApplied = await applyMigrations(client, { from: 1, upTo: 14 });
       assert.equal(preApplied.length, 14);
 
@@ -268,6 +274,7 @@ test(
 
     try {
       await resetTestDatabase(client);
+      // Deliberately stop at 0017 to seed legacy OTP tables before 0018 merges them into otp_challenges
       const pre = await applyMigrations(client, { from: 1, upTo: 17 });
       assert.equal(pre.length, 17);
 

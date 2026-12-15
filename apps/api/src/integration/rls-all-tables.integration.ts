@@ -45,6 +45,8 @@ const ALL_TENANT_TABLES = [
   "recovery_states",
   "recovery_order_checks",
   "recovery_table_checks",
+  "restaurant_ai_daily_usage",
+  "ai_chat_metrics",
   "menu_import_jobs",
 ] as const;
 
@@ -245,12 +247,27 @@ async function seedTenantData(
      VALUES ($1, $2, false, false)`,
     [tenantId, tableId]
   );
+  await admin.query(
+    `INSERT INTO restaurant_ai_daily_usage (restaurant_id, usage_date, message_count)
+     VALUES ($1, CURRENT_DATE, 1)`,
+    [tenantId]
+  );
+  await admin.query(
+    `INSERT INTO ai_chat_metrics (request_id, restaurant_id, language, intent, outcome, latency_ms)
+     VALUES (gen_random_uuid(), $1, 'en', 'menu_query', 'ok', 10)`,
+    [tenantId]
+  );
+  await admin.query(
+    `INSERT INTO menu_import_jobs (restaurant_id, status, source_filename, mime_type, file_size_bytes, page_count)
+     VALUES ($1, 'ready_for_review', $2, 'application/pdf', 1024, 1)`,
+    [tenantId, `menu-${suffix}.pdf`]
+  );
 
   return { outletId, tableId, sessionId, orderId, billId };
 }
 
 test(
-  "app_api_user (NOBYPASSRLS) denies cross-restaurant reads and writes on all 31 tenant tables",
+  "app_api_user (NOBYPASSRLS) denies cross-restaurant reads and writes on all tenant tables",
   { skip: !TEST_DB_URL ? "TEST_DATABASE_URL not set" : false },
   async () => {
     const admin = await createAdminClient(TEST_DB_URL!);
@@ -259,14 +276,45 @@ test(
 
     try {
       await resetTestDatabase(admin);
-      await applyMigrations(admin, { from: 1, upTo: 22 });
+      await applyMigrations(admin);
+
+      const publicTablesRes = await admin.query<{ tablename: string }>(
+        `SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename`
+      );
+      const actualPublicTables = publicTablesRes.rows.map((r) => r.tablename);
+      assert.deepEqual(
+        actualPublicTables,
+        [...ALL_TENANT_TABLES].sort(),
+        "ALL_TENANT_TABLES must match all public tables after applying all migrations"
+      );
+
+      const rlsRes = await admin.query<{
+        relname: string;
+        relrowsecurity: boolean;
+        relforcerowsecurity: boolean;
+        has_policy: boolean;
+      }>(
+        `SELECT c.relname,
+                c.relrowsecurity,
+                c.relforcerowsecurity,
+                EXISTS (
+                  SELECT 1 FROM pg_policies p
+                  WHERE p.schemaname = 'public'
+                    AND p.tablename = c.relname
+                    AND p.policyname = 'tenant_isolation'
+                ) AS has_policy
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public' AND c.relkind = 'r'`
+      );
+      for (const row of rlsRes.rows) {
+        assert.equal(row.relrowsecurity, true, `${row.relname} must enable RLS`);
+        assert.equal(row.relforcerowsecurity, true, `${row.relname} must force RLS`);
+        assert.equal(row.has_policy, true, `${row.relname} must have tenant_isolation policy`);
+      }
+
       tenantAIds = await seedTenantData(admin, TENANT_A, "a");
       tenantBIds = await seedTenantData(admin, TENANT_B, "b");
-      await admin.query(
-        `INSERT INTO menu_import_jobs (restaurant_id, status, source_filename, mime_type, file_size_bytes, page_count)
-         VALUES ($1, 'ready_for_review', 'b-menu.pdf', 'application/pdf', 1024, 1)`,
-        [TENANT_B]
-      );
     } finally {
       await admin.end();
     }
@@ -279,6 +327,28 @@ test(
             client.query(
               `INSERT INTO menu_import_jobs (restaurant_id, status, source_filename, mime_type, file_size_bytes, page_count)
                VALUES ($1, 'queued', 'hack.pdf', 'application/pdf', 100, 1)`,
+              [TENANT_B]
+            )
+          ),
+        { code: "42501" }
+      );
+      await assert.rejects(
+        () =>
+          withTenantTransaction(apiPool, TENANT_A, (client) =>
+            client.query(
+              `INSERT INTO restaurant_ai_daily_usage (restaurant_id, usage_date, message_count)
+               VALUES ($1, CURRENT_DATE + 1, 1)`,
+              [TENANT_B]
+            )
+          ),
+        { code: "42501" }
+      );
+      await assert.rejects(
+        () =>
+          withTenantTransaction(apiPool, TENANT_A, (client) =>
+            client.query(
+              `INSERT INTO ai_chat_metrics (request_id, restaurant_id, language, intent, outcome, latency_ms)
+               VALUES (gen_random_uuid(), $1, 'en', 'menu_query', 'ok', 10)`,
               [TENANT_B]
             )
           ),
@@ -337,6 +407,28 @@ test(
             client.query(
               `INSERT INTO menu_import_jobs (restaurant_id, status, source_filename, mime_type, file_size_bytes, page_count)
                VALUES ($1, 'queued', 'hack.pdf', 'application/pdf', 100, 1)`,
+              [TENANT_B]
+            )
+          ),
+        { code: "42501" }
+      );
+      await assert.rejects(
+        () =>
+          withTenantTransaction(apiPool, TENANT_A, (client) =>
+            client.query(
+              `INSERT INTO restaurant_ai_daily_usage (restaurant_id, usage_date, message_count)
+               VALUES ($1, CURRENT_DATE + 1, 1)`,
+              [TENANT_B]
+            )
+          ),
+        { code: "42501" }
+      );
+      await assert.rejects(
+        () =>
+          withTenantTransaction(apiPool, TENANT_A, (client) =>
+            client.query(
+              `INSERT INTO ai_chat_metrics (request_id, restaurant_id, language, intent, outcome, latency_ms)
+               VALUES (gen_random_uuid(), $1, 'en', 'menu_query', 'ok', 10)`,
               [TENANT_B]
             )
           ),
