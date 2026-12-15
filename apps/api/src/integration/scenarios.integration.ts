@@ -720,6 +720,15 @@ test(
           }
 
           await menuService.createMenuItem(RESTAURANT_ID, staffAId, {
+            categoryId: catSides.id,
+            nameEn: "Chicken Begum Bahar (4Pc.)",
+            descriptionEn: "Side dish with chicken or mutton.",
+            pricePaise: 15000,
+            prepMinutes: 15,
+            dietaryTag: "non_veg",
+          });
+
+          await menuService.createMenuItem(RESTAURANT_ID, staffAId, {
             categoryId: catBiryani.id,
             nameEn: "Mutton Biryani (Full)",
             nameHi: "मटन बिरयानी (फुल)",
@@ -823,6 +832,16 @@ test(
           assert.ok(browseRes.reply.includes("160"));
           assert.ok(!browseRes.reply.includes("Tenant B"));
           assert.ok(browseRes.quickReplies && browseRes.quickReplies.length === 4);
+
+          const exactBugRes = await aiService.handleChat(RESTAURANT_ID, sessionChat, {
+            message: "i want to eat something in mutton can you suggest me some",
+            language: "en",
+            baseCartVersion: 0,
+          });
+          assert.equal(exactBugRes.intent, "menu_query");
+          assert.ok(exactBugRes.reply.includes("Mutton Biryani (Full)"));
+          assert.ok(!exactBugRes.reply.includes("Chicken Begum Bahar"));
+          assert.ok(!exactBugRes.reply.includes("Tenant B"));
 
           const addRes = await aiService.handleChat(RESTAURANT_ID, sessionChat, {
             message: "add 1 mutton biryani half",

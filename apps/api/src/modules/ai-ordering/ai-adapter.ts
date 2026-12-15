@@ -4,8 +4,13 @@ import {
   type AiChatIntent,
   type PublicMenuItemDto,
   type SupportedLanguage,
+  type UnavailableIngredientMatch,
 } from "@restaurant/shared";
-import { canonicalizeFoodToken, normalizeMenuText } from "../menu/menu-search.js";
+import {
+  canonicalizeFoodToken,
+  extractQueriedMainIngredients,
+  normalizeMenuText,
+} from "../menu/menu-search.js";
 
 export interface AiModelInput {
   language: SupportedLanguage;
@@ -18,6 +23,8 @@ export interface AiModelInput {
   retrievedMenuItems: PublicMenuItemDto[];
   availableCategories?: string[];
   noSearchMatches?: boolean;
+  queriedIngredients?: string[];
+  unavailableIngredientMatches?: UnavailableIngredientMatch[];
 }
 
 export interface AiModelCandidateItem {
@@ -96,7 +103,7 @@ const ORDER_ACTION_WORDS = [
 ];
 
 const BROWSE_STOP_WORDS = new Set([
-  "hey", "hi", "hello", "i", "want", "to", "have", "something", "with",
+  "hey", "hi", "hello", "i", "want", "to", "have", "eat", "something", "with",
   "what", "do", "you", "in", "for", "anything", "some", "please", "pls",
   "give", "me", "add", "order", "would", "like", "can", "get", "any",
   "of", "on", "the", "a", "an", "is", "are", "there", "show", "list",
@@ -219,7 +226,98 @@ export class DummyBenchmarkAiAdapter implements AiOrderingModelAdapter {
       };
     }
 
+function buildNoIngredientMatchReply(
+  language: SupportedLanguage,
+  ingredients: string[],
+  unavailable: UnavailableIngredientMatch[],
+  otherItems: PublicMenuItemDto[]
+): string {
+  const ingText = ingredients.join("/");
+  if (unavailable.length > 0) {
+    const soldOutNames = unavailable
+      .filter((u) => u.reason === "sold_out")
+      .slice(0, 4)
+      .map((u) =>
+        language === "hi" && u.nameHi
+          ? u.nameHi
+          : language === "bn" && u.nameBn
+            ? u.nameBn
+            : u.nameEn
+      );
+    const names = (soldOutNames.length > 0
+      ? soldOutNames
+      : unavailable.slice(0, 4).map((u) => u.nameEn)
+    ).join(", ");
+    if (soldOutNames.length > 0) {
+      switch (language) {
+        case "hi":
+          return `${names} अभी सोल्ड आउट है।`;
+        case "bn":
+          return `${names} এখন সোল্ড আউট।`;
+        case "hinglish":
+          return `${names} abhi sold out hai.`;
+        default:
+          return `${names} is sold out right now.`;
+      }
+    }
+    switch (language) {
+      case "hi":
+        return `${names} अभी उपलब्ध नहीं है।`;
+      case "bn":
+        return `${names} এখন উপলব্ধ নয়।`;
+      case "hinglish":
+        return `${names} abhi available nahi hai.`;
+      default:
+        return `${names} is currently unavailable.`;
+    }
+  }
+
+  const otherNonVeg = otherItems
+    .filter((i) => i.dietaryTag === "non_veg")
+    .slice(0, 3)
+    .map((i) => `${localizedItemName(i, language)} (₹${Math.round(i.pricePaise / 100)})`)
+    .join(", ");
+
+  switch (language) {
+    case "hi":
+      return otherNonVeg
+        ? `अभी मेन्यू में ${ingText} की कोई डिश उपलब्ध नहीं है। अन्य नॉन-वेज विकल्प: ${otherNonVeg}।`
+        : `अभी मेन्यू में ${ingText} की कोई डिश उपलब्ध नहीं है।`;
+    case "bn":
+      return otherNonVeg
+        ? `এই মুহূর্তে মেনুতে ${ingText}-এর কোনো পদ নেই। অন্যান্য নন-ভেজ বিকল্প: ${otherNonVeg}।`
+        : `এই মুহূর্তে মেনুতে ${ingText}-এর কোনো পদ নেই।`;
+    case "hinglish":
+      return otherNonVeg
+        ? `Abhi menu mein ${ingText} ki koi dish available nahi hai. Doosre non-veg options: ${otherNonVeg}.`
+        : `Abhi menu mein ${ingText} ki koi dish available nahi hai.`;
+    default:
+      return otherNonVeg
+        ? `We don't have ${ingText} dishes available right now. Other non-veg options: ${otherNonVeg}.`
+        : `We don't have ${ingText} dishes available right now.`;
+  }
+}
+
+    const queriedIngredients =
+      input.queriedIngredients && input.queriedIngredients.length > 0
+        ? input.queriedIngredients
+        : extractQueriedMainIngredients(input.userMessage);
+
     if (input.noSearchMatches) {
+      if (queriedIngredients.length > 0) {
+        return {
+          intent: "menu_query",
+          reply: buildNoIngredientMatchReply(
+            input.language,
+            queriedIngredients,
+            input.unavailableIngredientMatches ?? [],
+            input.retrievedMenuItems
+          ),
+          candidates: [],
+          allergyMentioned: false,
+          uncertain: false,
+        };
+      }
       return {
         intent: "uncertain",
         reply: localizedUncertainReply(input.language, input.availableCategories),
@@ -251,21 +349,39 @@ export class DummyBenchmarkAiAdapter implements AiOrderingModelAdapter {
 
     const scoredMatches = eligibleItems
       .map((item) => {
-        const haystacks = [
+        const primaryHaystacks = [
           normalizeMenuText(item.nameEn),
           normalizeMenuText(item.nameHi ?? ""),
           normalizeMenuText(item.nameBn ?? ""),
           ...item.searchAliases.map((a) => normalizeMenuText(a)),
-          normalizeMenuText(item.descriptionEn ?? ""),
         ]
           .filter(Boolean)
           .map((h) => h.split(" ").map(canonicalizeFoodToken).join(" "));
+        const primaryTokenSet = new Set(primaryHaystacks.flatMap((h) => h.split(" ")));
 
-        const tokenSet = new Set(haystacks.flatMap((h) => h.split(" ")));
-        const hits = nonDietaryTokens.filter(
-          (tok) => tokenSet.has(tok) || haystacks.some((h) => h.includes(tok))
+        if (queriedIngredients.length > 0) {
+          const hasPrimaryIngredient = queriedIngredients.some(
+            (ing) =>
+              primaryTokenSet.has(ing) || primaryHaystacks.some((h) => h.includes(ing))
+          );
+          if (!hasPrimaryIngredient) {
+            return { item, hits: 0 };
+          }
+        }
+
+        const primaryHits = nonDietaryTokens.filter(
+          (tok) =>
+            primaryTokenSet.has(tok) || primaryHaystacks.some((h) => h.includes(tok))
         ).length;
-        return { item, hits };
+        const descHaystack = normalizeMenuText(item.descriptionEn ?? "")
+          .split(" ")
+          .map(canonicalizeFoodToken)
+          .join(" ");
+        const descHits =
+          queriedIngredients.length === 0 && descHaystack
+            ? nonDietaryTokens.filter((tok) => descHaystack.includes(tok)).length
+            : 0;
+        return { item, hits: primaryHits * 10 + descHits };
       })
       .filter((entry) => (nonDietaryTokens.length === 0 ? true : entry.hits > 0))
       .sort((a, b) => b.hits - a.hits || a.item.nameEn.localeCompare(b.item.nameEn));
@@ -273,6 +389,20 @@ export class DummyBenchmarkAiAdapter implements AiOrderingModelAdapter {
     const matchedItems = scoredMatches.map((e) => e.item);
 
     if (matchedItems.length === 0) {
+      if (queriedIngredients.length > 0) {
+        return {
+          intent: "menu_query",
+          reply: buildNoIngredientMatchReply(
+            input.language,
+            queriedIngredients,
+            input.unavailableIngredientMatches ?? [],
+            input.retrievedMenuItems
+          ),
+          candidates: [],
+          allergyMentioned: false,
+          uncertain: false,
+        };
+      }
       return {
         intent: "uncertain",
         reply: localizedUncertainReply(input.language, input.availableCategories),
@@ -351,14 +481,17 @@ export class DummyBenchmarkAiAdapter implements AiOrderingModelAdapter {
         .slice(0, 6)
         .map((i) => `${localizedItemName(i, input.language)} (₹${Math.round(i.pricePaise / 100)})`)
         .join(", ");
+      const remaining = displayItems.length - 6;
+      const moreSuffix =
+        remaining > 0 ? ` (and ${remaining} more — ask to narrow down)` : "";
       const reply =
         input.language === "hi"
-          ? `ये विकल्प उपलब्ध हैं: ${preview}। इनमें से कौन-सा जोड़ें?`
+          ? `ये विकल्प उपलब्ध हैं: ${preview}${moreSuffix}। इनमें से कौन-सा जोड़ें?`
           : input.language === "bn"
-            ? `এই পদগুলো আছে: ${preview}। কোনটি যোগ করব?`
+            ? `এই পদগুলো আছে: ${preview}${moreSuffix}। কোনটি যোগ করব?`
             : input.language === "hinglish"
-              ? `Yeh options available hain: ${preview}. Inmein se kaunsa add karoon?`
-              : `Here are the matching dishes: ${preview}. Which one would you like to add?`;
+              ? `Yeh options available hain: ${preview}${moreSuffix}. Inmein se kaunsa add karoon?`
+              : `Here are the matching dishes: ${preview}${moreSuffix}. Which one would you like to add?`;
       return {
         intent: "menu_query",
         reply,

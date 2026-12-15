@@ -195,10 +195,19 @@ export interface PublicMenuResponse {
   items: PublicMenuItemDto[];
 }
 
+export interface UnavailableIngredientMatch {
+  nameEn: string;
+  nameHi: string | null;
+  nameBn: string | null;
+  reason: "sold_out" | "inactive";
+}
+
 export interface MenuSearchResponse {
   restaurantId: string;
   query: string;
   items: PublicMenuItemDto[];
+  queriedIngredients?: string[];
+  unavailableIngredientMatches?: UnavailableIngredientMatch[];
 }
 
 export interface CreateMenuCategoryRequest {

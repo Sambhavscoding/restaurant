@@ -32,9 +32,10 @@ descriptionEn, descriptionHi, descriptionBn, descriptionIsAi:
 - If the menu prints a description, copy/translate it and set descriptionIsAi: false.
 - Otherwise write one short line (under 20 words) in English, Hindi, and
   Bengali describing only what the dish name and category make clear, and set
-  descriptionIsAi: true. Never add unknown ingredients, allergen claims
-  (e.g. "nut-free", "gluten-free"), health claims, or spice levels. If unsure
-  what a dish is, keep it generic.
+  descriptionIsAi: true. Never mention other dishes or other meats/proteins
+  (e.g. never write "chicken or mutton" on a chicken dish), and never add unknown
+  ingredients, allergen claims (e.g. "nut-free", "gluten-free"), health claims,
+  or spice levels. If unsure what a dish is, keep it generic.
 dietaryTag: set it only if the menu states it or the dish name makes it
 certain (e.g. "Chicken Tikka" is non_veg). Otherwise null.
 sourceLine: the exact menu text the dish came from.`;
