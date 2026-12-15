@@ -15,6 +15,8 @@ import { ServiceRequestsService } from "../modules/service-requests/service-requ
 import { BillingService } from "../modules/billing/billing.service.js";
 import { PaymentsService } from "../modules/payments/payments.service.js";
 import { TestPaymentSimulatorAdapter } from "../modules/payments/payment-gateway.adapter.js";
+import { AiOrderingService } from "../modules/ai-ordering/ai-ordering.service.js";
+import { DummyBenchmarkAiAdapter } from "../modules/ai-ordering/ai-adapter.js";
 import type { EmailSender } from "../auth/email-sender.js";
 import {
   applyMigrations,
@@ -637,6 +639,195 @@ test(
           // 6. Loyalty stamp attempt after paid bill (already earned today in subtest 8, so issued=false cleanly)
           const stampRes = await loyaltyService.issueStampForPaidBill(RESTAURANT_ID, bill.id);
           assert.equal(typeof stampRes.issued, "boolean");
+        }
+      );
+
+      await t.test(
+        "10) Imported mutton menu retrieval, chat browse, and tenant isolation",
+        async () => {
+          const REST_B = "44444444-4444-4444-8444-444444444444";
+          const STAFF_B = "44444444-4444-4444-8444-444444444445";
+          let staffAId = "";
+          const adminClient = await createAdminClient(TEST_DB_URL!);
+          try {
+            const sRes = await adminClient.query<{ id: string }>(
+              `SELECT id FROM staff_memberships WHERE restaurant_id = $1 LIMIT 1`,
+              [RESTAURANT_ID]
+            );
+            staffAId = sRes.rows[0]!.id;
+            await adminClient.query(
+              `INSERT INTO restaurants (id, slug, name) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING`,
+              [REST_B, "tenant-b-chat", "Tenant B Kitchen"]
+            );
+            await adminClient.query(
+              `INSERT INTO staff_memberships (id, restaurant_id, role, display_name, email)
+               VALUES ($1, $2, 'admin', 'Admin B', 'admin-b@example.com')
+               ON CONFLICT (id) DO NOTHING`,
+              [STAFF_B, REST_B]
+            );
+          } finally {
+            await adminClient.end();
+          }
+
+          // Seed 13+ non-mutton items + 4 mutton items into RESTAURANT_ID
+          const catImported = await menuService.createCategory(RESTAURANT_ID, staffAId, {
+            nameEn: "Imported Menu",
+            sortOrder: 10,
+          });
+          const catBiryani = await menuService.createCategory(RESTAURANT_ID, staffAId, {
+            nameEn: "Biryani",
+            sortOrder: 11,
+          });
+          const catSides = await menuService.createCategory(RESTAURANT_ID, staffAId, {
+            nameEn: "Side Dishes",
+            sortOrder: 12,
+          });
+
+          for (const [idx, name] of [
+            "Aloo Biryani",
+            "Aloo Roll",
+            "Butter Naan",
+            "Chicken Biryani (Full)",
+            "Chicken Biryani (Half)",
+            "Chicken Fried Rice",
+            "Chicken Hakka Noodles",
+            "Chicken Kasha (4Pc.)",
+            "Chicken Lollypop (8Pc.)",
+            "Chilli Paneer (8Pc.)",
+            "Egg Biryani",
+            "Lachcha Paratha",
+            "Plain Naan",
+          ].entries()) {
+            await menuService.createMenuItem(RESTAURANT_ID, staffAId, {
+              categoryId: catImported.id,
+              nameEn: name,
+              pricePaise: (80 + idx * 5) * 100,
+              prepMinutes: 15,
+              dietaryTag:
+                name.includes("Aloo") ||
+                name.includes("Naan") ||
+                name.includes("Paratha") ||
+                name.includes("Paneer")
+                  ? "veg"
+                  : "non_veg",
+            });
+          }
+
+          await menuService.createMenuItem(RESTAURANT_ID, staffAId, {
+            categoryId: catBiryani.id,
+            nameEn: "Mutton Biryani (Full)",
+            nameHi: "मटन बिरयानी (फुल)",
+            nameBn: "মাটন বিরিয়ানি (ফুল)",
+            pricePaise: 16000,
+            prepMinutes: 20,
+            dietaryTag: "non_veg",
+            searchAliases: ["mutton biryani"],
+          });
+          await menuService.createMenuItem(RESTAURANT_ID, staffAId, {
+            categoryId: catBiryani.id,
+            nameEn: "Mutton Biryani (Half)",
+            nameHi: "मटन बिरयानी (हाफ)",
+            nameBn: "মাটন বিরিয়ানি (হাফ)",
+            pricePaise: 11000,
+            prepMinutes: 20,
+            dietaryTag: "non_veg",
+            searchAliases: ["mutton biryani half"],
+          });
+          await menuService.createMenuItem(RESTAURANT_ID, staffAId, {
+            categoryId: catSides.id,
+            nameEn: "Mutton Kasha (2Pc.)",
+            nameHi: "मटन कशा (2 पीस)",
+            nameBn: "মাটন কষা (২ পিস)",
+            pricePaise: 13000,
+            prepMinutes: 20,
+            dietaryTag: "non_veg",
+            searchAliases: ["mutton kosha"],
+          });
+          await menuService.createMenuItem(RESTAURANT_ID, staffAId, {
+            categoryId: catSides.id,
+            nameEn: "Mutton Kasha (4Pc.)",
+            nameHi: "मटन कशा (4 पीस)",
+            nameBn: "মাটন কষা (৪ পিস)",
+            pricePaise: 24000,
+            prepMinutes: 20,
+            dietaryTag: "non_veg",
+            searchAliases: ["mutton kosha"],
+          });
+
+          // Seed a distinct mutton dish in Tenant B to prove tenant isolation
+          const catB = await menuService.createCategory(REST_B, STAFF_B, {
+            nameEn: "Specials",
+            sortOrder: 1,
+          });
+          await menuService.createMenuItem(REST_B, STAFF_B, {
+            categoryId: catB.id,
+            nameEn: "Tenant B Mutton Haleem",
+            pricePaise: 29900,
+            prepMinutes: 20,
+            dietaryTag: "non_veg",
+          });
+
+          const searchRes = await menuService.searchPublicMenu(
+            { restaurantId: RESTAURANT_ID },
+            "hey i want to have something with mutton"
+          );
+          assert.deepEqual(
+            searchRes.items.map((i) => i.nameEn),
+            [
+              "Mutton Biryani (Full)",
+              "Mutton Biryani (Half)",
+              "Mutton Kasha (2Pc.)",
+              "Mutton Kasha (4Pc.)",
+            ]
+          );
+          assert.ok(!searchRes.items.some((i) => i.nameEn.includes("Tenant B")));
+
+          // Verify chat path against real Postgres session
+          const sessionChat = "88888888-8888-4888-8888-888888888899";
+          const dinerChat = "88888888-8888-4888-8888-888888888898";
+          const tableChat = "88888888-8888-4888-8888-888888888897";
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            await client.query(
+              `INSERT INTO tables (id, restaurant_id, outlet_id, table_number, qr_token, status)
+               VALUES ($1, $2, $3, 'T99', 'qr-t99', 'Occupied')`,
+              [tableChat, RESTAURANT_ID, OUTLET_ID]
+            );
+            await client.query(
+              `INSERT INTO table_sessions (id, restaurant_id, table_id, join_code, primary_diner_id)
+               VALUES ($1, $2, $3, '9999', $4)`,
+              [sessionChat, RESTAURANT_ID, tableChat, dinerChat]
+            );
+          });
+
+          const aiService = new AiOrderingService(
+            menuService,
+            cartsService,
+            new DummyBenchmarkAiAdapter(),
+            undefined,
+            { pool: apiPool }
+          );
+
+          const browseRes = await aiService.handleChat(RESTAURANT_ID, sessionChat, {
+            message: "hey i want to have something with mutton",
+            language: "en",
+            baseCartVersion: 0,
+          });
+          assert.equal(browseRes.intent, "menu_query");
+          assert.equal(browseRes.fallbackToTapMenu, false);
+          assert.ok(browseRes.reply.includes("Mutton Biryani (Full)"));
+          assert.ok(browseRes.reply.includes("160"));
+          assert.ok(!browseRes.reply.includes("Tenant B"));
+          assert.ok(browseRes.quickReplies && browseRes.quickReplies.length === 4);
+
+          const addRes = await aiService.handleChat(RESTAURANT_ID, sessionChat, {
+            message: "add 1 mutton biryani half",
+            language: "en",
+            baseCartVersion: 0,
+          });
+          assert.equal(addRes.intent, "propose_cart");
+          assert.ok(addRes.proposal !== null);
+          assert.ok(addRes.reply.includes("Mutton Biryani (Half)"));
+          assert.ok(addRes.reply.includes("110"));
         }
       );
     } finally {

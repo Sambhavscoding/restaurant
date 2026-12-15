@@ -365,8 +365,8 @@ export class MenuService {
     excludeAllergens: string[] = []
   ): Promise<MenuSearchResponse> {
     const restaurantId = await this.resolveRestaurantId(opts);
-    const { items } = await this.listAdminMenu(restaurantId);
-    const matched = searchAvailableMenuItems(items, query, excludeAllergens).map(
+    const { categories, items } = await this.listAdminMenu(restaurantId);
+    const matched = searchAvailableMenuItems(items, query, excludeAllergens, categories).map(
       toPublicMenuItem
     );
     return {

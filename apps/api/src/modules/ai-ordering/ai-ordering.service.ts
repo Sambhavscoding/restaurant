@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import type {
   AiChatHistoryTurn,
+  AiChatQuickReply,
   AiChatRequest,
   AiChatResponse,
   AiMetricOutcome,
@@ -28,7 +29,7 @@ import {
 } from "./sarvam-adapter.js";
 
 const DEFAULT_MODEL_TIMEOUT_MS = 2500;
-const MAX_RETRIEVED_ITEMS = 12;
+const MAX_RETRIEVED_ITEMS = 25;
 const DEFAULT_SESSION_RPM = 10;
 const DEFAULT_SESSION_MAX_MESSAGES = 60;
 const DEFAULT_RESTAURANT_DAILY_CAP = 500;
@@ -585,10 +586,12 @@ export class AiOrderingService {
         this.menuService.getPublicMenu({ restaurantId }),
         this.menuService.searchPublicMenu({ restaurantId }, message),
       ]);
-      const retrieved = (searchRes.items.length > 0 ? searchRes.items : publicMenu.items).slice(
+      const noSearchMatches = searchRes.items.length === 0;
+      const retrieved = (noSearchMatches ? publicMenu.items : searchRes.items).slice(
         0,
         MAX_RETRIEVED_ITEMS
       );
+      const availableCategories = (publicMenu.categories ?? []).map((c) => c.nameEn);
       const allowedById = new Map(publicMenu.items.map((item) => [item.id, item]));
 
       let modelTimedOut = false;
@@ -601,6 +604,8 @@ export class AiOrderingService {
             userMessage: message,
             history: sanitizedHistory,
             retrievedMenuItems: retrieved,
+            availableCategories,
+            noSearchMatches,
           }),
           new Promise<never>((_resolve, reject) =>
             setTimeout(() => reject(new Error("AI_MODEL_TIMEOUT")), this.modelTimeoutMs)
@@ -734,6 +739,21 @@ export class AiOrderingService {
       let finalReply = modelOutput.reply;
       let verifierClarified = false;
 
+      // Never return "not sure" fallback from an external model when retrieval found matching dishes
+      if (
+        this.adapter.providerName !== "dummy_benchmark" &&
+        !noSearchMatches &&
+        finalIntent === "uncertain" &&
+        validOps.length === 0
+      ) {
+        finalIntent = "menu_query";
+        const preview = searchRes.items
+          .slice(0, 6)
+          .map((i) => `${i.nameEn} (₹${Math.round(i.pricePaise / 100)})`)
+          .join(", ");
+        finalReply = `Here are the matching dishes: ${preview}. Which one would you like to add?`;
+      }
+
       if (modelOutput.intent === "propose_cart" && validOps.length > 0) {
         const verification = verifyProposalAgainstMessage(
           message,
@@ -802,6 +822,14 @@ export class AiOrderingService {
         modelOutput,
       });
 
+      const quickReplies: AiChatQuickReply[] | undefined =
+        !fallbackUsed && finalIntent === "menu_query" && searchRes.items.length > 0
+          ? searchRes.items.slice(0, 6).map((item) => ({
+              label: `${item.nameEn} (₹${Math.round(item.pricePaise / 100)})`,
+              message: `Add 1 ${item.nameEn}`,
+            }))
+          : undefined;
+
       return {
         intent: fallbackUsed ? "uncertain" : finalIntent,
         language,
@@ -810,7 +838,8 @@ export class AiOrderingService {
           : finalReply,
         proposal,
         allergyNotice: null,
-        fallbackToTapMenu: fallbackUsed || modelOutput.uncertain,
+        fallbackToTapMenu: fallbackUsed || (finalIntent === "uncertain" && noSearchMatches),
+        ...(quickReplies ? { quickReplies } : {}),
       };
     } finally {
       this.inFlightSessions.delete(tableSessionId);

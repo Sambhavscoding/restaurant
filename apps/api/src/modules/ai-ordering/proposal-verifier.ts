@@ -4,7 +4,7 @@ import type {
   PublicMenuItemDto,
   SupportedLanguage,
 } from "@restaurant/shared";
-import { normalizeMenuText } from "../menu/menu-search.js";
+import { canonicalizeFoodToken, normalizeMenuText } from "../menu/menu-search.js";
 
 export interface VerificationResult {
   ok: boolean;
@@ -88,13 +88,19 @@ function getItemVariants(item: PublicMenuItemDto): string[] {
   ].filter(Boolean);
 }
 
+function canonicalTokens(text: string): string[] {
+  return text.split(" ").filter(Boolean).map(canonicalizeFoodToken);
+}
+
 function findPhraseOccurrences(tokens: string[], phraseTokens: string[]): number[] {
   if (phraseTokens.length === 0 || phraseTokens.length > tokens.length) return [];
+  const canonTokens = tokens.map(canonicalizeFoodToken);
+  const canonPhrase = phraseTokens.map(canonicalizeFoodToken);
   const starts: number[] = [];
-  for (let i = 0; i <= tokens.length - phraseTokens.length; i += 1) {
+  for (let i = 0; i <= canonTokens.length - canonPhrase.length; i += 1) {
     let match = true;
-    for (let j = 0; j < phraseTokens.length; j += 1) {
-      if (tokens[i + j] !== phraseTokens[j]) {
+    for (let j = 0; j < canonPhrase.length; j += 1) {
+      if (canonTokens[i + j] !== canonPhrase[j]) {
         match = false;
         break;
       }
