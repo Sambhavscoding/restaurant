@@ -21,14 +21,16 @@ export function GuestJoinCard() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
-  const loadInfo = useCallback(async () => {
+  const loadInfo = useCallback(async (clearError = true) => {
     if (!qrToken) {
       setError("Scan a valid table QR code to join.");
       setLoading(false);
       return;
     }
     setLoading(true);
-    setError(null);
+    if (clearError) {
+      setError(null);
+    }
     try {
       const res = await fetch(
         `${API_PATHS.GUEST_JOIN_INFO}?table=${encodeURIComponent(qrToken)}`,
@@ -75,7 +77,7 @@ export function GuestJoinCard() {
       setJoined(data as GuestJoinResponse);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Join failed");
-      void loadInfo();
+      void loadInfo(false);
     } finally {
       setSubmitting(false);
     }
