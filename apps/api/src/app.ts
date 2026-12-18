@@ -249,7 +249,13 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
     const wsTicketsService = new WsTicketsService(deps.pool);
     app.use(createWsTicketsRouter(deps.pool, wsTicketsService));
 
-    const billingService = new BillingService(deps.pool);
+    const billingService = new BillingService(deps.pool, {
+      onBillUpdated: async (event) => {
+        if (deps.paymentEvents?.onBillUpdated) {
+          await deps.paymentEvents.onBillUpdated(event);
+        }
+      },
+    });
     app.use(createBillingRouter(deps.pool, billingService));
 
     const loyaltyService = new LoyaltyService(
@@ -282,6 +288,11 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
           });
           if (deps.paymentEvents?.onBillPaid) {
             await deps.paymentEvents.onBillPaid(event);
+          }
+        },
+        onBillUpdated: async (event) => {
+          if (deps.paymentEvents?.onBillUpdated) {
+            await deps.paymentEvents.onBillUpdated(event);
           }
         },
       }

@@ -64,18 +64,28 @@ test.describe("Cash Payment & Post-Payment Rules", () => {
       );
       expect(accRes.ok()).toBe(true);
 
-      // 1. Diner requests the bill and verifies items, GST at restaurant's rate, and total match DB
+      // 1. Before requesting bill, diner sees running total and Request Bill button (not payment options)
       const dinerPage = await diner1.newPage();
       const dinerGuard = attachPageErrorGuard(dinerPage);
       await dinerPage.goto("/table/orders");
 
-      await dinerPage.getByRole("button", { name: "Call Waiter" }).click();
-      await expect(dinerPage.locator(".alert-success")).toContainText("Request sent");
+      await expect(dinerPage.getByText("Running Total")).toBeVisible();
+      await expect(dinerPage.getByTestId("request-bill-btn")).toBeVisible();
+      await expect(dinerPage.getByTestId("pay-cash-btn")).toHaveCount(0);
+      await expect(dinerPage.getByTestId("pay-upi-btn")).toHaveCount(0);
+
+      // Diner requests the bill -> reveals Table Bill + Cash/UPI/Card options
+      await dinerPage.getByTestId("request-bill-btn").click();
       await expect(dinerPage.getByText("Table Bill")).toBeVisible();
+      await expect(dinerPage.getByTestId("pay-cash-btn")).toBeVisible();
+      await expect(dinerPage.getByTestId("pay-upi-btn")).toBeVisible();
+      await expect(dinerPage.getByTestId("pay-card-btn")).toBeVisible();
 
       const dbBillBefore = await getDbBillForSession(E2E_FIXTURE.tables.t1.sessionId);
       expect(dbBillBefore).not.toBeNull();
       expect(dbBillBefore!.status).toBe("open");
+      expect(dbBillBefore!.billRequestedAt).not.toBeNull();
+      expect(dbBillBefore!.cashCollectedAt).toBeNull();
       expect(dbBillBefore!.subtotalPaise).toBe(39000);
       expect(dbBillBefore!.gstRateBps).toBe(500);
       expect(dbBillBefore!.taxPaise).toBe(1950);
@@ -83,26 +93,50 @@ test.describe("Cash Payment & Post-Payment Rules", () => {
 
       await expect(dinerPage.getByText("2x Mutton Biryani (Full)")).toBeVisible();
       await expect(dinerPage.getByText("1x Aloo Biryani")).toBeVisible();
-      await expect(dinerPage.getByText(formatInr(dbBillBefore!.subtotalPaise))).toBeVisible();
-      await expect(dinerPage.getByText(formatInr(dbBillBefore!.taxPaise))).toBeVisible();
-      await expect(
-        dinerPage.getByText(formatInr(dbBillBefore!.totalPaise), { exact: true })
-      ).toBeVisible();
+      await expect(dinerPage.getByTestId("bill-subtotal")).toHaveText(formatInr(dbBillBefore!.subtotalPaise));
+      await expect(dinerPage.getByTestId("bill-tax")).toHaveText(formatInr(dbBillBefore!.taxPaise));
+      await expect(dinerPage.getByTestId("bill-total")).toHaveText(formatInr(dbBillBefore!.totalPaise));
       await expect(dinerPage.getByText(/GST \(5\.0%/)).toBeVisible();
 
       // No partial payment option on diner screen
       await expect(dinerPage.getByRole("button", { name: /partial/i })).toHaveCount(0);
 
-      // 2. Waiter sees the bill request and resolves it (cash collected), but CANNOT verify cash
+      // 2. Diner chooses Cash -> sees "Your waiter will come to collect cash."
+      await dinerPage.getByTestId("pay-cash-btn").click();
+      await expect(dinerPage.getByTestId("cash-pending-notice")).toContainText(
+        "Your waiter will come to collect cash."
+      );
+
+      // Admin cannot verify cash before waiter marks it collected (409)
+      const prematureVerify = await admin.request.post(
+        `${API_PATHS.BILLING_ADMIN}/${dbBillBefore!.id}/pay-cash`,
+        {
+          headers: { "X-Requested-With": "fetch" },
+          data: { idempotencyKey: "premature-verify" },
+        }
+      );
+      expect(prematureVerify.status()).toBe(409);
+
+      // 3. Waiter sees Collect Cash and marks Cash Collected, but CANNOT verify cash (403)
       const waiterPage = await waiter.newPage();
       const waiterGuard = attachPageErrorGuard(waiterPage);
       await waiterPage.goto("/waiter/orders");
 
-      const srSection = waiterPage.locator("section", { hasText: "Service Requests" });
-      await expect(srSection).toContainText("Table T1");
-      await expect(srSection).toContainText("call_waiter");
-      await srSection.getByRole("button", { name: "Resolve" }).click();
-      await expect(waiterPage.locator(".alert-success")).toContainText("Resolved call_waiter");
+      const collectSection = waiterPage.getByTestId("waiter-collect-cash-section");
+      await expect(collectSection).toContainText("Table T1");
+      await waiterPage.getByTestId(`waiter-cash-collected-btn-${dbBillBefore!.id}`).click();
+      await expect(waiterPage.getByTestId(`waiter-cash-collected-badge-${dbBillBefore!.id}`)).toContainText(
+        "Cash collected - awaiting admin verification"
+      );
+
+      const dbBillCollected = await getDbBillForSession(E2E_FIXTURE.tables.t1.sessionId);
+      expect(dbBillCollected!.cashCollectedAt).not.toBeNull();
+      expect(dbBillCollected!.cashCollectedBy).toBeTruthy();
+
+      // Diner sees cash collected status live
+      await expect(dinerPage.getByTestId("cash-collected-status")).toContainText(
+        "Cash collected - awaiting admin verification"
+      );
 
       const waiterVerifyRes = await waiter.request.post(
         `${API_PATHS.BILLING_ADMIN}/${dbBillBefore!.id}/pay-cash`,
@@ -113,17 +147,25 @@ test.describe("Cash Payment & Post-Payment Rules", () => {
       );
       expect(waiterVerifyRes.status()).toBe(403);
 
-      // 3. Admin verifies cash payment
+      // Admin cannot cancel order once cash has been collected (409, database unchanged)
+      const cancelAfterCollected = await admin.request.post(
+        `${API_PATHS.ORDERS_GUEST}/${orderId}/cancel`,
+        {
+          headers: { "X-Requested-With": "fetch" },
+          data: { reason: "Cancel after cash collected" },
+        }
+      );
+      expect(cancelAfterCollected.status()).toBe(409);
+
+      // 4. Admin verifies cash payment
       const adminPage = await admin.newPage();
       const adminGuard = attachPageErrorGuard(adminPage);
       await adminPage.goto("/admin/billing");
 
-      const t1BillCard = adminPage
-        .locator("div")
-        .filter({ hasText: "Table T1" })
-        .filter({ has: adminPage.getByRole("button", { name: "Verify Cash Payment" }) })
-        .last();
-      await t1BillCard.getByRole("button", { name: "Verify Cash Payment" }).click();
+      await expect(adminPage.getByTestId(`admin-cash-collected-badge-${dbBillBefore!.id}`)).toContainText(
+        "Cash collected - awaiting admin verification"
+      );
+      await adminPage.getByTestId(`admin-verify-cash-${dbBillBefore!.id}`).click();
       await expect(adminPage.locator(".alert-success")).toContainText("Cash payment verified");
       await expect(adminPage.getByText("PAID (CASH)")).toBeVisible();
 

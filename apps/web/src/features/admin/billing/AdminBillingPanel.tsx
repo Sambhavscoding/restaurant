@@ -94,6 +94,28 @@ export function AdminBillingPanel() {
     }
   }
 
+  async function handleMarkCashCollected(bill: BillDto) {
+    setBusyId(bill.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(`${API_PATHS.PAYMENTS_CASH_COLLECTED}/${bill.id}/cash-collected`, {
+        method: "POST",
+        headers: { "X-Requested-With": "fetch" },
+        credentials: "include",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data?.error?.message ?? "Could not mark cash collected");
+        return;
+      }
+      setNotice(`Cash marked collected for Table ${bill.tableNumber ?? ""}.`);
+      await loadAll();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function handleReconcile(
     attemptId: string,
     simulatedOutcome?: "succeeded" | "failed" | "expired"
@@ -388,7 +410,11 @@ export function AdminBillingPanel() {
                     Table {bill.tableNumber ?? bill.tableSessionId.slice(0, 8)}
                   </strong>
                   <span className={`pill ${bill.status === "paid" ? "pill-green" : "pill-amber"}`}>
-                    {bill.status === "paid" ? `PAID (${bill.paidMethod?.toUpperCase()})` : "OPEN"}
+                    {bill.status === "paid"
+                      ? `PAID (${bill.paidMethod?.toUpperCase()})`
+                      : bill.cashCollectedAt
+                        ? "CASH COLLECTED"
+                        : "OPEN"}
                   </span>
                 </div>
 
@@ -399,10 +425,34 @@ export function AdminBillingPanel() {
 
                 {bill.status === "open" && (
                   <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginTop: "auto" }}>
+                    {!bill.cashCollectedAt ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-full"
+                        data-testid={`admin-mark-cash-collected-${bill.id}`}
+                        disabled={busyId === bill.id || bill.hasPendingOnlineAttempt || bill.totalPaise <= 0}
+                        onClick={() => void handleMarkCashCollected(bill)}
+                      >
+                        Mark Cash Collected
+                      </button>
+                    ) : (
+                      <span
+                        className="pill pill-amber"
+                        data-testid={`admin-cash-collected-badge-${bill.id}`}
+                      >
+                        Cash collected - awaiting admin verification
+                      </span>
+                    )}
                     <button
                       type="button"
                       className="btn btn-primary btn-sm btn-full"
-                      disabled={busyId === bill.id || bill.hasPendingOnlineAttempt || bill.totalPaise <= 0}
+                      data-testid={`admin-verify-cash-${bill.id}`}
+                      disabled={
+                        busyId === bill.id ||
+                        bill.hasPendingOnlineAttempt ||
+                        bill.totalPaise <= 0 ||
+                        !bill.cashCollectedAt
+                      }
                       onClick={() => void handleVerifyCash(bill)}
                     >
                       Verify Cash Payment

@@ -144,6 +144,53 @@ export function TableOrdersPanel() {
     await loadData(true);
   }
 
+  async function handleRequestBill() {
+    setError(null);
+    setNotice(null);
+    const res = await fetch(API_PATHS.BILLING_REQUEST, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "fetch",
+      },
+      credentials: "include",
+      body: JSON.stringify({}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setError(data?.error?.message ?? "Could not request bill");
+      return;
+    }
+    setNotice("Bill requested. Your waiter has been notified.");
+    await loadData(true);
+  }
+
+  async function handleChooseCash() {
+    if (!bill) return;
+    setError(null);
+    setNotice(null);
+    const idempotencyKey =
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `cash-${bill.id}-${Date.now()}`;
+    const res = await fetch(API_PATHS.PAYMENTS_CASH_INTENT, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "fetch",
+      },
+      credentials: "include",
+      body: JSON.stringify({ idempotencyKey }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setError(data?.error?.message ?? "Could not select cash payment");
+      return;
+    }
+    setNotice("Your waiter will come to collect cash.");
+    await loadData(true);
+  }
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
       <ConnectionStatusBanner state={realtimeState} />
@@ -181,67 +228,123 @@ export function TableOrdersPanel() {
       </section>
 
       {bill && (
-        <section className="card-compact" style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+        <section className="card-compact" style={{ display: "flex", flexDirection: "column", gap: "14px" }} data-testid="diner-bill-section">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-            <h2 style={{ fontSize: "16px", fontWeight: 700 }}>Table Bill</h2>
-            <span className={`pill ${bill.status === "paid" ? "pill-green" : "pill-amber"}`}>
-              {bill.status === "paid" ? `PAID (${bill.paidMethod?.toUpperCase()})` : "OPEN"}
+            <h2 style={{ fontSize: "16px", fontWeight: 700 }}>
+              {bill.billRequestedAt || bill.status === "paid" ? "Table Bill" : "Running Total"}
+            </h2>
+            <span
+              className={`pill ${bill.status === "paid" ? "pill-green" : "pill-amber"}`}
+              data-testid="diner-bill-status"
+            >
+              {bill.status === "paid"
+                ? `PAID (${bill.paidMethod?.toUpperCase()})`
+                : bill.cashCollectedAt
+                  ? "CASH COLLECTED - AWAITING ADMIN VERIFICATION"
+                  : bill.hasPendingCashAttempt
+                    ? "CASH PENDING"
+                    : bill.hasPendingOnlineAttempt
+                      ? "PAYMENT PENDING"
+                      : bill.billRequestedAt
+                        ? "BILL REQUESTED"
+                        : "OPEN"}
             </span>
           </div>
 
           <div style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "14px", background: "var(--bg)", padding: "12px", borderRadius: "10px", border: "1px solid var(--border)" }}>
             <div style={{ display: "flex", justifyContent: "space-between", color: "var(--muted)" }}>
               <span>Subtotal</span>
-              <span className="mono">₹{(bill.subtotalPaise / 100).toFixed(2)}</span>
+              <span className="mono" data-testid="bill-subtotal">₹{(bill.subtotalPaise / 100).toFixed(2)}</span>
             </div>
             <div style={{ display: "flex", justifyContent: "space-between", color: "var(--muted)" }}>
               <span>GST ({(bill.gstRateBps / 100).toFixed(1)}% · {bill.gstNotice})</span>
-              <span className="mono">₹{(bill.taxPaise / 100).toFixed(2)}</span>
+              <span className="mono" data-testid="bill-tax">₹{(bill.taxPaise / 100).toFixed(2)}</span>
             </div>
             <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, fontSize: "16px", borderTop: "1px solid var(--border)", paddingTop: "8px", marginTop: "2px" }}>
               <span>Total</span>
-              <span className="mono">₹{(bill.totalPaise / 100).toFixed(2)}</span>
+              <span className="mono" data-testid="bill-total">₹{(bill.totalPaise / 100).toFixed(2)}</span>
             </div>
           </div>
 
-          <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap", fontSize: "13px" }}>
-            <label htmlFor="split-count" className="meta">Equal split:</label>
-            <input
-              id="split-count"
-              className="input mono"
-              type="number"
-              min={1}
-              max={20}
-              value={splitCount}
-              onChange={(e) => setSplitCount(Math.max(1, Math.min(20, Number(e.target.value) || 1)))}
-              style={{ width: "68px", padding: "5px 8px", fontSize: "13px" }}
-            />
-            <span className="mono" style={{ fontWeight: 600 }}>
-              ≈ ₹{(Math.ceil(bill.totalPaise / splitCount) / 100).toFixed(2)} / person
-            </span>
-          </div>
+          {!bill.billRequestedAt && bill.status === "open" && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              data-testid="request-bill-btn"
+              disabled={bill.totalPaise <= 0}
+              onClick={() => void handleRequestBill()}
+            >
+              Request Bill
+            </button>
+          )}
 
-          {bill.status === "open" && bill.totalPaise > 0 && !bill.hasPendingOnlineAttempt && (
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => void handleStartOnlinePayment("upi")}
-              >
-                Pay via UPI (Test)
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => void handleStartOnlinePayment("card")}
-              >
-                Pay via Card (Test)
-              </button>
+          {bill.billRequestedAt && (
+            <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap", fontSize: "13px" }}>
+              <label htmlFor="split-count" className="meta">Equal split:</label>
+              <input
+                id="split-count"
+                className="input mono"
+                type="number"
+                min={1}
+                max={20}
+                value={splitCount}
+                onChange={(e) => setSplitCount(Math.max(1, Math.min(20, Number(e.target.value) || 1)))}
+                style={{ width: "68px", padding: "5px 8px", fontSize: "13px" }}
+              />
+              <span className="mono" style={{ fontWeight: 600 }}>
+                ≈ ₹{(Math.ceil(bill.totalPaise / splitCount) / 100).toFixed(2)} / person
+              </span>
+            </div>
+          )}
+
+          {bill.status === "open" &&
+            bill.billRequestedAt &&
+            bill.totalPaise > 0 &&
+            !bill.hasPendingOnlineAttempt &&
+            !bill.hasPendingCashAttempt &&
+            !bill.cashCollectedAt && (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "8px" }}>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  data-testid="pay-cash-btn"
+                  onClick={() => void handleChooseCash()}
+                >
+                  Pay Cash
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  data-testid="pay-upi-btn"
+                  onClick={() => void handleStartOnlinePayment("upi")}
+                >
+                  Pay via UPI (Test)
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  data-testid="pay-card-btn"
+                  onClick={() => void handleStartOnlinePayment("card")}
+                >
+                  Pay via Card (Test)
+                </button>
+              </div>
+            )}
+
+          {bill.status === "open" && bill.hasPendingCashAttempt && !bill.cashCollectedAt && (
+            <div className="alert alert-amber" style={{ fontSize: "12px" }} data-testid="cash-pending-notice">
+              Your waiter will come to collect cash.
+            </div>
+          )}
+
+          {bill.status === "open" && bill.cashCollectedAt && (
+            <div className="alert alert-amber" style={{ fontSize: "12px" }} data-testid="cash-collected-status">
+              Cash collected - awaiting admin verification.
             </div>
           )}
 
           {bill.hasPendingOnlineAttempt && (
-            <div className="alert alert-amber" style={{ fontSize: "12px" }}>
+            <div className="alert alert-amber" style={{ fontSize: "12px" }} data-testid="online-pending-notice">
               Online payment pending confirmation. Bill edits and new attempts are paused.
             </div>
           )}

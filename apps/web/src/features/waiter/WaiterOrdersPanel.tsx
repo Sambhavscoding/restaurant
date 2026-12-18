@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   API_PATHS,
+  type BillDto,
   type MenuCategoryDto,
   type PublicMenuItemDto,
   type PublicMenuResponse,
@@ -22,6 +23,7 @@ import {
 export function WaiterOrdersPanel() {
   const [orders, setOrders] = useState<WaiterOrderDto[]>([]);
   const [requests, setRequests] = useState<ServiceRequestDto[]>([]);
+  const [bills, setBills] = useState<BillDto[]>([]);
   const [menuCategories, setMenuCategories] = useState<MenuCategoryDto[]>([]);
   const [menuItems, setMenuItems] = useState<PublicMenuItemDto[]>([]);
   const [menuLoading, setMenuLoading] = useState(false);
@@ -36,9 +38,10 @@ export function WaiterOrdersPanel() {
   const loadData = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [ordRes, reqRes] = await Promise.all([
+      const [ordRes, reqRes, billRes] = await Promise.all([
         fetch(API_PATHS.ORDERS_WAITER, { credentials: "include", cache: "no-store" }),
         fetch(API_PATHS.SERVICE_REQUESTS_STAFF, { credentials: "include", cache: "no-store" }),
+        fetch(API_PATHS.BILLING_WAITER, { credentials: "include", cache: "no-store" }),
       ]);
       const ordData = await ordRes.json();
       if (!ordRes.ok) {
@@ -48,6 +51,10 @@ export function WaiterOrdersPanel() {
       if (reqRes.ok) {
         const reqData = await reqRes.json();
         setRequests(reqData.requests as ServiceRequestDto[]);
+      }
+      if (billRes.ok) {
+        const billData = await billRes.json();
+        setBills(billData.bills as BillDto[]);
       }
       setError(null);
     } catch (err) {
@@ -216,6 +223,79 @@ export function WaiterOrdersPanel() {
               </span>
             ))}
         </div>
+      )}
+
+      {bills.some(
+        (b) =>
+          b.status === "open" &&
+          b.totalPaise > 0 &&
+          (b.billRequestedAt || b.hasPendingCashAttempt || b.cashCollectedAt)
+      ) && (
+        <section
+          className="card-compact"
+          style={{ display: "flex", flexDirection: "column", gap: "12px" }}
+          data-testid="waiter-collect-cash-section"
+        >
+          <h2 style={{ fontSize: "16px", fontWeight: 700 }}>Collect Cash</h2>
+          {bills
+            .filter(
+              (b) =>
+                b.status === "open" &&
+                b.totalPaise > 0 &&
+                (b.billRequestedAt || b.hasPendingCashAttempt || b.cashCollectedAt)
+            )
+            .map((b) => (
+              <div
+                key={b.id}
+                style={{
+                  background: "var(--bg)",
+                  border: "1px solid var(--border)",
+                  borderRadius: "10px",
+                  padding: "12px",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: "8px",
+                }}
+              >
+                <div>
+                  <strong>Table {b.tableNumber ?? b.tableSessionId.slice(0, 8)}</strong>{" "}
+                  <span className="mono" style={{ fontSize: "13px" }}>
+                    · ₹{(b.totalPaise / 100).toFixed(2)}
+                  </span>
+                  {b.hasPendingCashAttempt && !b.cashCollectedAt && (
+                    <span className="pill pill-amber" style={{ marginLeft: "8px" }}>
+                      Cash selected
+                    </span>
+                  )}
+                </div>
+                {b.cashCollectedAt ? (
+                  <span
+                    className="pill pill-green"
+                    data-testid={`waiter-cash-collected-badge-${b.id}`}
+                  >
+                    Cash collected - awaiting admin verification
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    data-testid={`waiter-cash-collected-btn-${b.id}`}
+                    disabled={b.hasPendingOnlineAttempt}
+                    onClick={() =>
+                      void postAction(
+                        `${API_PATHS.PAYMENTS_CASH_COLLECTED}/${b.id}/cash-collected`,
+                        `Cash marked collected for Table ${b.tableNumber ?? ""}`
+                      )
+                    }
+                  >
+                    Cash Collected
+                  </button>
+                )}
+              </div>
+            ))}
+        </section>
       )}
 
       {requests.length > 0 && (

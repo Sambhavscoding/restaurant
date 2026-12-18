@@ -627,6 +627,31 @@ test(
           });
           await ordersService.acceptOrder(RESTAURANT_ID, staffId, order6.id);
           const bill6 = await billingService.recalculateAndGetBill(RESTAURANT_ID, s6);
+          const req6 = await billingService.requestBill(RESTAURANT_ID, s6);
+          assert.ok(req6.billRequestedAt);
+          const intent6 = await paymentsService.createCashIntent({
+            restaurantId: RESTAURANT_ID,
+            tableSessionId: s6,
+            idempotencyKey: "pay-cash-intent-1",
+          });
+          assert.equal(intent6.bill.hasPendingCashAttempt, true);
+          await assert.rejects(
+            () =>
+              paymentsService.verifyCashPayment({
+                restaurantId: RESTAURANT_ID,
+                billId: bill6.id,
+                adminStaffId: staffId,
+                idempotencyKey: "pay-cash-early",
+              }),
+            (err: unknown) =>
+              err instanceof Error && "code" in err && (err as { code: string }).code === "CASH_NOT_COLLECTED"
+          );
+          const collected6 = await paymentsService.markCashCollected({
+            restaurantId: RESTAURANT_ID,
+            staffId,
+            billId: bill6.id,
+          });
+          assert.ok(collected6.bill.cashCollectedAt);
           const cashRes = await paymentsService.verifyCashPayment({
             restaurantId: RESTAURANT_ID,
             billId: bill6.id,

@@ -64,8 +64,12 @@ export const API_PATHS = {
   WS_TICKETS: "/api/ws-tickets",
   KITCHEN_TICKETS: "/api/kitchen/tickets",
   BILLING_GUEST: "/api/billing",
+  BILLING_REQUEST: "/api/billing/request",
+  BILLING_WAITER: "/api/billing/waiter",
   BILLING_ADMIN: "/api/admin/billing",
   PAYMENTS_ONLINE: "/api/payments/online",
+  PAYMENTS_CASH_INTENT: "/api/payments/cash-intent",
+  PAYMENTS_CASH_COLLECTED: "/api/payments",
   PAYMENTS_RECONCILE: "/api/payments",
   PAYMENTS_WEBHOOK: "/api/payments/webhook",
   ADMIN_REPORTS_DAILY: "/api/admin/reports/daily",
@@ -564,6 +568,7 @@ export type RealtimeEventType =
   | "kitchen.ticket_cancel_acknowledged"
   | "menu.availability_changed"
   | "bill.paid"
+  | "bill.updated"
   | "recovery.changed";
 
 export type PaymentMethod = "cash" | "upi" | "card";
@@ -599,8 +604,12 @@ export interface BillDto {
   status: "open" | "paid";
   paidMethod: PaymentMethod | null;
   paidAt: string | null;
+  billRequestedAt?: string | null;
+  cashCollectedAt?: string | null;
+  cashCollectedBy?: string | null;
   loyaltyOfferOutcome?: "offered" | "accepted" | "declined" | null;
   hasPendingOnlineAttempt: boolean;
+  hasPendingCashAttempt?: boolean;
   attempts: PaymentAttemptDto[];
   createdAt: string;
   updatedAt: string;
