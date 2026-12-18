@@ -769,8 +769,12 @@ export class CartsService {
         return this.mapOrderDto(existing, itemsRes.rows);
       }
 
-      // 2. Lock table_sessions row to block order submission during allergy hold
-      await this.assertSessionNotAllergyHeld(client, tableSessionId);
+      // 2. Lock table_sessions row to check/propagate table-level allergy hold
+      const sessRes = await client.query<{ allergy_hold: boolean }>(
+        `SELECT allergy_hold FROM table_sessions WHERE id = $1 FOR UPDATE`,
+        [tableSessionId]
+      );
+      const sessionHasAllergyHold = Boolean(sessRes.rows[0]?.allergy_hold);
 
       // 3. Lock open cart and check expectedVersion
       const cart = await this.lockOpenCart(client, tableSessionId);
@@ -810,7 +814,9 @@ export class CartsService {
       );
       const taxPaise = computeTaxPaise(subtotalPaise, gstRateBps);
       const totalPaise = subtotalPaise + taxPaise;
-      const orderStatus: OrderStatus = allergyHold ? "Allergy check pending" : "Sent";
+      const orderStatus: OrderStatus =
+        allergyHold || sessionHasAllergyHold ? "Allergy check pending" : "Sent";
+      const effectiveOrderAllergyHold = allergyHold || sessionHasAllergyHold;
 
       // 6. Insert order (uq_orders_cart_id guarantees 1 order per cart batch even across distinct keys)
       let orderRow: OrderRow;
@@ -831,7 +837,7 @@ export class CartsService {
             cart.version,
             idempotencyKey,
             orderStatus,
-            allergyHold,
+            effectiveOrderAllergyHold,
             subtotalPaise,
             taxPaise,
             totalPaise,
@@ -879,6 +885,17 @@ export class CartsService {
            VALUES ($1, $2, $3)`,
           [restaurantId, orderRow.id, allergyText]
         );
+        if (!sessionHasAllergyHold) {
+          await client.query(
+            `UPDATE table_sessions
+             SET allergy_hold = true,
+                 allergy_hold_set_at = now(),
+                 allergy_hold_cleared_at = NULL,
+                 allergy_hold_cleared_by = NULL
+             WHERE id = $1`,
+            [tableSessionId]
+          );
+        }
       }
 
       await client.query(

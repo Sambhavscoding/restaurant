@@ -394,10 +394,6 @@ test("CartsService and OrdersService block submit, proposals, and accept while s
 
   const cartsService = new CartsService(heldPool as never, {} as never);
   await assert.rejects(
-    () => cartsService.submitCart(REST_ID, SESSION_ID, { expectedVersion: 1, idempotencyKey: "k1" }),
-    (err: unknown) => err instanceof CartServiceError && err.code === "ALLERGY_HOLD_ACTIVE"
-  );
-  await assert.rejects(
     () =>
       cartsService.createProposal(REST_ID, SESSION_ID, {
         baseCartVersion: 1,

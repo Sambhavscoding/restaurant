@@ -121,6 +121,11 @@ export function TableOrdersPanel() {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
       <ConnectionStatusBanner state={realtimeState} />
+      {orders.some((o) => o.status === "Allergy check pending") && (
+        <div className="alert alert-amber" role="status" data-testid="diner-table-allergy-banner">
+          <strong>Allergy check pending for your table:</strong> Your waiter is confirming with the kitchen before preparation starts.
+        </div>
+      )}
       {error && <div className="alert alert-error">{error}</div>}
       {notice && <div className="alert alert-success">{notice}</div>}
 

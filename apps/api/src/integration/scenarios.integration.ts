@@ -10,7 +10,7 @@ import { KitchenService } from "../modules/kitchen/kitchen.service.js";
 import { LoyaltyService, LoyaltyServiceError } from "../modules/loyalty/loyalty.service.js";
 import { StaffAuthService, AuthServiceError } from "../auth/staff-auth.service.js";
 import { hmacOtp } from "../auth/otp-crypto.js";
-import { OrdersService } from "../modules/orders/orders.service.js";
+import { OrderServiceError, OrdersService } from "../modules/orders/orders.service.js";
 import { ServiceRequestsService } from "../modules/service-requests/service-requests.service.js";
 import { BillingService } from "../modules/billing/billing.service.js";
 import { PaymentsService } from "../modules/payments/payments.service.js";
@@ -878,6 +878,148 @@ test(
             cartAfterSecond.items.map((i) => i.nameEn),
             ["Mutton Biryani (Half)", "Plain Naan"]
           );
+        }
+      );
+
+      await t.test(
+        "11) Table-level allergy hold on submit, clearing on check, Ready->Served cleanup, and stale allergy cleanup",
+        async () => {
+          const menuService = new MenuService(apiPool);
+          const cartsService = new CartsService(apiPool, menuService);
+          const ordersService = new OrdersService(apiPool, menuService);
+          const kitchenService = new KitchenService(apiPool);
+
+          const staff11Id = "11111111-1111-4111-8111-111111111199";
+          let table11Id = "";
+          let sess11Id = "";
+
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            await client.query(
+              `INSERT INTO staff_memberships (id, restaurant_id, role, display_name, email, is_active)
+               VALUES ($1, $2, 'waiter', 'Allergy Waiter', 'allergy-waiter@test.local', true)
+               ON CONFLICT DO NOTHING`,
+              [staff11Id, RESTAURANT_ID]
+            );
+            const table11Res = await client.query<{ id: string }>(
+              `INSERT INTO tables (restaurant_id, outlet_id, table_number, qr_token, status, assigned_waiter_id)
+               VALUES ($1, $2, 'T-ALLERGY', 'qr-t-allergy', 'Occupied', $3)
+               RETURNING id`,
+              [RESTAURANT_ID, OUTLET_ID, staff11Id]
+            );
+            table11Id = table11Res.rows[0]!.id;
+            const sess11Res = await client.query<{ id: string }>(
+              `INSERT INTO table_sessions (restaurant_id, table_id, join_code, status)
+               VALUES ($1, $2, '7391', 'active')
+               RETURNING id`,
+              [RESTAURANT_ID, table11Id]
+            );
+            sess11Id = sess11Res.rows[0]!.id;
+          });
+
+          // Order 1 with allergyText sets table_sessions.allergy_hold = true
+          const c1 = await cartsService.addItem(RESTAURANT_ID, sess11Id, {
+            menuItemId: ITEM_1_ID,
+            quantity: 1,
+            expectedVersion: 0,
+          });
+          const ord1 = await cartsService.submitCart(RESTAURANT_ID, sess11Id, {
+            expectedVersion: c1.version,
+            idempotencyKey: "allergy-int-1",
+            allergyText: "Peanut allergy",
+          });
+          assert.equal(ord1.status, "Allergy check pending");
+
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            const sessAfter1 = await client.query<{ allergy_hold: boolean }>(
+              `SELECT allergy_hold FROM table_sessions WHERE id = $1`,
+              [sess11Id]
+            );
+            assert.equal(sessAfter1.rows[0]?.allergy_hold, true);
+          });
+
+          // Order 2 without allergyText is ALSO held as Allergy check pending
+          const c2 = await cartsService.addItem(RESTAURANT_ID, sess11Id, {
+            menuItemId: ITEM_1_ID,
+            quantity: 1,
+            expectedVersion: 0,
+          });
+          const ord2 = await cartsService.submitCart(RESTAURANT_ID, sess11Id, {
+            expectedVersion: c2.version,
+            idempotencyKey: "allergy-int-2",
+          });
+          assert.equal(ord2.status, "Allergy check pending");
+
+          // Waiter completes allergy check on ord1 -> clears table hold and records actor
+          const checkedOrd1 = await ordersService.recordAllergyCheckAndAccept(
+            RESTAURANT_ID,
+            staff11Id,
+            ord1.id,
+            "waiter"
+          );
+          assert.equal(checkedOrd1.status, "Accepted");
+
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            const sessAfterClear = await client.query<{
+              allergy_hold: boolean;
+              allergy_hold_cleared_by: string | null;
+            }>(
+              `SELECT allergy_hold, allergy_hold_cleared_by FROM table_sessions WHERE id = $1`,
+              [sess11Id]
+            );
+            assert.equal(sessAfterClear.rows[0]?.allergy_hold, false);
+            assert.equal(sessAfterClear.rows[0]?.allergy_hold_cleared_by, staff11Id);
+          });
+
+          // Order 3 after hold is cleared submits normally as Sent
+          const c3 = await cartsService.addItem(RESTAURANT_ID, sess11Id, {
+            menuItemId: ITEM_1_ID,
+            quantity: 1,
+            expectedVersion: 0,
+          });
+          const ord3 = await cartsService.submitCart(RESTAURANT_ID, sess11Id, {
+            expectedVersion: c3.version,
+            idempotencyKey: "allergy-int-3",
+          });
+          assert.equal(ord3.status, "Sent");
+
+          // markOrderServed rejects non-Ready, succeeds on Ready, and deletes allergy_declarations
+          await assert.rejects(
+            () => ordersService.markOrderServed(RESTAURANT_ID, staff11Id, ord1.id, "waiter"),
+            (err: unknown) => err instanceof OrderServiceError && err.code === "INVALID_ORDER_STATE"
+          );
+          await kitchenService.startTicket(RESTAURANT_ID, staff11Id, ord1.id);
+          await kitchenService.markTicketReady(RESTAURANT_ID, staff11Id, ord1.id);
+          await ordersService.markOrderServed(RESTAURANT_ID, staff11Id, ord1.id, "waiter");
+
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            const declAfterServed = await client.query(
+              `SELECT id FROM allergy_declarations WHERE order_id = $1`,
+              [ord1.id]
+            );
+            assert.equal(declAfterServed.rows.length, 0);
+
+            // Stale allergy_declarations row on closed session is removed by cleanupExpiredAllergies()
+            await client.query(
+              `UPDATE table_sessions SET status = 'closed', closed_at = now() - interval '48 hours' WHERE id = $1`,
+              [sess11Id]
+            );
+            await client.query(
+              `INSERT INTO allergy_declarations (restaurant_id, order_id, details_text, created_at)
+               VALUES ($1, $2, 'Stale allergy note', now() - interval '48 hours')`,
+              [RESTAURANT_ID, ord2.id]
+            );
+          });
+
+          const cleaned = await ordersService.cleanupExpiredAllergies();
+          assert.ok(cleaned >= 1);
+
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            const declAfterCleanup = await client.query(
+              `SELECT id FROM allergy_declarations WHERE order_id = $1`,
+              [ord2.id]
+            );
+            assert.equal(declAfterCleanup.rows.length, 0);
+          });
         }
       );
     } finally {
