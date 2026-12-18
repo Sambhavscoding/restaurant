@@ -1,0 +1,171 @@
+import type pg from "pg";
+import { createE2eAdminClient } from "./seed-e2e.js";
+
+/**
+ * Runs a read-only query callback against the local E2E database.
+ */
+export async function queryE2eDb<T>(
+  fn: (client: Pick<pg.Client, "query">) => Promise<T>
+): Promise<T> {
+  const client = await createE2eAdminClient();
+  try {
+    await client.query("BEGIN READ ONLY");
+    try {
+      const result = await fn(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    }
+  } finally {
+    await client.end();
+  }
+}
+
+export interface DbMenuItemRow {
+  id: string;
+  nameEn: string;
+  pricePaise: number;
+  dietaryTag: string;
+  isAvailable: boolean;
+  allergenVerified: boolean;
+  allergenTags: string[];
+}
+
+export async function getDbMenuItems(restaurantId: string): Promise<DbMenuItemRow[]> {
+  return queryE2eDb(async (client) => {
+    const res = await client.query<{
+      id: string;
+      name_en: string;
+      price_paise: number;
+      dietary_tag: string;
+      is_available: boolean;
+      allergen_verified: boolean;
+      allergen_tags: string[];
+    }>(
+      `SELECT id, name_en, price_paise, dietary_tag, is_available, allergen_verified, allergen_tags
+       FROM menu_items
+       WHERE restaurant_id = $1 AND is_active = true
+       ORDER BY name_en ASC`,
+      [restaurantId]
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      nameEn: r.name_en,
+      pricePaise: Number(r.price_paise),
+      dietaryTag: r.dietary_tag,
+      isAvailable: Boolean(r.is_available),
+      allergenVerified: Boolean(r.allergen_verified),
+      allergenTags: r.allergen_tags ?? [],
+    }));
+  });
+}
+
+export interface DbCartItemRow {
+  id: string;
+  menuItemId: string;
+  nameEn: string;
+  unitPricePaise: number;
+  quantity: number;
+  notes: string;
+}
+
+export interface DbOpenCartState {
+  cartId: string | null;
+  version: number;
+  items: DbCartItemRow[];
+  totalQuantity: number;
+  subtotalPaise: number;
+  gstRateBps: number;
+  estimatedTaxPaise: number;
+  estimatedTotalPaise: number;
+}
+
+export async function getDbOpenCartState(
+  restaurantId: string,
+  tableSessionId: string
+): Promise<DbOpenCartState> {
+  return queryE2eDb(async (client) => {
+    const outletRes = await client.query<{ gst_rate_bps: number }>(
+      `SELECT gst_rate_bps
+       FROM outlets
+       WHERE restaurant_id = $1
+       ORDER BY created_at ASC
+       LIMIT 1`,
+      [restaurantId]
+    );
+    const gstRateBps = Number(outletRes.rows[0]?.gst_rate_bps ?? 500);
+
+    const cartRes = await client.query<{ id: string; version: number }>(
+      `SELECT id, version
+       FROM shared_carts
+       WHERE table_session_id = $1 AND status = 'open'
+       LIMIT 1`,
+      [tableSessionId]
+    );
+    const cart = cartRes.rows[0];
+    if (!cart) {
+      return {
+        cartId: null,
+        version: 0,
+        items: [],
+        totalQuantity: 0,
+        subtotalPaise: 0,
+        gstRateBps,
+        estimatedTaxPaise: 0,
+        estimatedTotalPaise: 0,
+      };
+    }
+
+    const itemsRes = await client.query<{
+      id: string;
+      menu_item_id: string;
+      name_en: string;
+      price_paise: number;
+      quantity: number;
+      notes: string;
+    }>(
+      `SELECT ci.id, ci.menu_item_id, m.name_en, m.price_paise, ci.quantity, ci.notes
+       FROM shared_cart_items ci
+       JOIN menu_items m ON m.id = ci.menu_item_id
+       WHERE ci.cart_id = $1
+       ORDER BY ci.created_at ASC, ci.id ASC`,
+      [cart.id]
+    );
+
+    const items: DbCartItemRow[] = itemsRes.rows.map((r) => ({
+      id: r.id,
+      menuItemId: r.menu_item_id,
+      nameEn: r.name_en,
+      unitPricePaise: Number(r.price_paise),
+      quantity: Number(r.quantity),
+      notes: r.notes,
+    }));
+
+    const totalQuantity = items.reduce((sum, i) => sum + i.quantity, 0);
+    const subtotalPaise = items.reduce((sum, i) => sum + i.unitPricePaise * i.quantity, 0);
+    const estimatedTaxPaise = Math.round((subtotalPaise * gstRateBps) / 10000);
+
+    return {
+      cartId: cart.id,
+      version: Number(cart.version),
+      items,
+      totalQuantity,
+      subtotalPaise,
+      gstRateBps,
+      estimatedTaxPaise,
+      estimatedTotalPaise: subtotalPaise + estimatedTaxPaise,
+    };
+  });
+}
+
+export async function getDbOrderCountForSession(tableSessionId: string): Promise<number> {
+  return queryE2eDb(async (client) => {
+    const res = await client.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM orders WHERE table_session_id = $1`,
+      [tableSessionId]
+    );
+    return Number(res.rows[0]?.cnt ?? 0);
+  });
+}

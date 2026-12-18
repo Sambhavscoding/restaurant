@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { Browser, BrowserContext } from "@playwright/test";
-import { STAFF_SESSION_COOKIE_NAME } from "@restaurant/shared";
+import { API_PATHS, STAFF_SESSION_COOKIE_NAME } from "@restaurant/shared";
 import { createE2eAdminClient, E2E_FIXTURE } from "./seed-e2e.js";
 
 export type E2eRole = "diner" | "admin" | "waiter" | "kitchen";
@@ -49,4 +49,29 @@ export async function createRoleContext(
   ]);
 
   return context;
+}
+
+/**
+ * Joins a table as the controlling guest via API so subsequent specs do not
+ * repeat the /join UI flow.
+ */
+export async function joinTableAsController(
+  context: BrowserContext,
+  options: {
+    qrToken?: string;
+    joinCode?: string;
+    phone?: string;
+  } = {}
+): Promise<void> {
+  const res = await context.request.post(API_PATHS.GUEST_JOIN, {
+    headers: { "X-Requested-With": "fetch" },
+    data: {
+      qrToken: options.qrToken ?? E2E_FIXTURE.tables.t1.qrToken,
+      code: options.joinCode ?? E2E_FIXTURE.tables.t1.joinCode,
+      phone: options.phone ?? "+91 98765 43210",
+    },
+  });
+  if (!res.ok()) {
+    throw new Error(`Failed to join table via helper: ${res.status()} ${await res.text()}`);
+  }
 }
