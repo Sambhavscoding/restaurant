@@ -289,3 +289,24 @@ export async function getDbAllergyDeclarationsForOrder(
     }));
   });
 }
+
+export async function getDbTableSessionAllergyHold(tableSessionId: string): Promise<{
+  allergyHold: boolean;
+  allergyHoldClearedBy: string | null;
+}> {
+  return queryE2eDb(async (client) => {
+    const res = await client.query<{
+      allergy_hold: boolean;
+      allergy_hold_cleared_by: string | null;
+    }>(
+      `SELECT allergy_hold, allergy_hold_cleared_by
+       FROM table_sessions
+       WHERE id = $1`,
+      [tableSessionId]
+    );
+    return {
+      allergyHold: Boolean(res.rows[0]?.allergy_hold),
+      allergyHoldClearedBy: res.rows[0]?.allergy_hold_cleared_by ?? null,
+    };
+  });
+}

@@ -225,7 +225,7 @@ export function TableCartPanel() {
           style={{ justifyContent: "space-between", flexWrap: "wrap" }}
         >
           <span>
-            <strong>Allergy Check Hold Active:</strong> Order submission is paused until your waiter confirms with the kitchen.
+            <strong>Table Allergy Hold Active:</strong> New orders will be held as Allergy check pending until your waiter confirms with the kitchen.
           </span>
           <button
             type="button"
@@ -377,14 +377,10 @@ export function TableCartPanel() {
               <button
                 type="button"
                 className="btn btn-primary btn-lg btn-full"
-                disabled={submitting || Boolean(cart?.allergyHold)}
+                disabled={submitting}
                 onClick={() => void handleSubmitOrder()}
               >
-                {cart?.allergyHold
-                  ? "Paused — Allergy Hold Active"
-                  : submitting
-                    ? "Submitting..."
-                    : "Send Order to Waiter"}
+                {submitting ? "Submitting..." : "Send Order to Waiter"}
               </button>
             </>
           )}

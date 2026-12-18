@@ -277,7 +277,12 @@ test("OrdersService enforces allergy hold, waiter-only check, pre-prep edit, Ser
     (err: unknown) => err instanceof OrderServiceError && err.code === "PREPARATION_STARTED"
   );
 
-  // 5. Marking Served deletes allergy_declarations in same transaction
+  // 5. Marking Served requires Ready status and deletes allergy_declarations in same transaction
+  await assert.rejects(
+    () => ordersService.markOrderServed(REST_ID, WAITER_ID, ORDER_1),
+    (err: unknown) => err instanceof OrderServiceError && err.code === "INVALID_ORDER_STATE"
+  );
+  (mock.orders.find((o) => o.id === ORDER_1) as { status: string }).status = "Ready";
   assert.equal(mock.allergyDeclarations.length, 1);
   await ordersService.markOrderServed(REST_ID, WAITER_ID, ORDER_1);
   assert.equal(mock.allergyDeclarations.length, 0);
@@ -342,6 +347,27 @@ test("HTTP routes enforce waiter-only acceptance (403 for admin) and admin-only 
       body: JSON.stringify({ reason: "No" }),
     });
     assert.equal(waiterCancel.status, 403);
+
+    // Non-Ready order cannot be marked Served (409), Ready order CAN be marked Served by waiter (200)
+    const notReadyServed = await fetch(`${baseUrl}/api/orders/${ORDER_2}/served`, {
+      method: "POST",
+      headers: {
+        Origin: "http://localhost:3000",
+        Cookie: `${STAFF_SESSION_COOKIE_NAME}=${mock.waiterToken}`,
+      },
+    });
+    assert.equal(notReadyServed.status, 409);
+
+    (mock.orders.find((o) => o.id === ORDER_2) as { status: string }).status = "Ready";
+    const waiterServed = await fetch(`${baseUrl}/api/orders/${ORDER_2}/served`, {
+      method: "POST",
+      headers: {
+        Origin: "http://localhost:3000",
+        Cookie: `${STAFF_SESSION_COOKIE_NAME}=${mock.waiterToken}`,
+      },
+    });
+    assert.equal(waiterServed.status, 200);
+    assert.equal(mock.orders.find((o) => o.id === ORDER_2)!.status, "Served");
   } finally {
     server.close();
   }

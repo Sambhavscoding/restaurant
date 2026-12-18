@@ -348,8 +348,9 @@ export class OrdersService {
    */
   async recordAllergyCheckAndAccept(
     restaurantId: string,
-    waiterStaffId: string,
-    orderId: string
+    actorStaffId: string,
+    orderId: string,
+    actorRole: StaffRole = "waiter"
   ): Promise<WaiterOrderDto> {
     if (this.isRecoveryActive && (await this.isRecoveryActive(restaurantId))) {
       throw new OrderServiceError(
@@ -364,17 +365,10 @@ export class OrdersService {
         `SELECT allergy_hold FROM table_sessions WHERE id = $1 FOR UPDATE`,
         [row.table_session_id]
       );
-      if (sessRes.rows[0]?.allergy_hold) {
-        throw new OrderServiceError(
-          "ALLERGY_HOLD_ACTIVE",
-          "Clear the table allergy hold before accepting orders for this table.",
-          409
-        );
-      }
-      if (row.assigned_waiter_id !== waiterStaffId) {
+      if (actorRole !== "admin" && row.assigned_waiter_id !== actorStaffId) {
         throw new OrderServiceError(
           "FORBIDDEN",
-          "Only the waiter assigned to this table can record the allergy check.",
+          "Only the waiter assigned to this table or an admin can record the allergy check.",
           403
         );
       }
@@ -393,16 +387,31 @@ export class OrdersService {
              allergy_checked_at = now(),
              updated_at = now()
          WHERE id = $1`,
-        [orderId, waiterStaffId]
+        [orderId, actorStaffId]
       );
+      if (sessRes.rows[0]?.allergy_hold) {
+        await client.query(
+          `UPDATE table_sessions
+           SET allergy_hold = false,
+               allergy_hold_cleared_at = now(),
+               allergy_hold_cleared_by = $2
+           WHERE id = $1`,
+          [row.table_session_id, actorStaffId]
+        );
+        await client.query(
+          `INSERT INTO audit_events (restaurant_id, actor_type, actor_id, action, target_type, target_id)
+           VALUES ($1, 'staff', $2, 'table_session.allergy_hold_cleared', 'table_session', $3)`,
+          [restaurantId, actorStaffId, row.table_session_id]
+        );
+      }
       await client.query(
         `INSERT INTO audit_events (restaurant_id, actor_type, actor_id, action, target_type, target_id)
          VALUES ($1, 'staff', $2, 'order.allergy_checked_and_accepted', 'order', $3)`,
-        [restaurantId, waiterStaffId, orderId]
+        [restaurantId, actorStaffId, orderId]
       );
 
       row.status = "Accepted";
-      row.allergy_checked_by = waiterStaffId;
+      row.allergy_checked_by = actorStaffId;
       row.allergy_checked_at = new Date();
       const items = await this.loadOrderItems(client, orderId);
       return this.mapWaiterOrder(row, items);
@@ -742,7 +751,8 @@ export class OrdersService {
   async markOrderServed(
     restaurantId: string,
     actorStaffId: string,
-    orderId: string
+    orderId: string,
+    actorRole: StaffRole = "waiter"
   ): Promise<void> {
     let tableSessionId = "";
     await withTenantTransaction(this.pool, restaurantId, async (client) => {
@@ -758,9 +768,20 @@ export class OrdersService {
           409
         );
       }
+      if (actorRole !== "admin" && row.assigned_waiter_id !== actorStaffId) {
+        throw new OrderServiceError(
+          "FORBIDDEN",
+          "Only the waiter assigned to this table or an admin can mark an order Served.",
+          403
+        );
+      }
       tableSessionId = row.table_session_id;
-      if (row.status === "Cancelled") {
-        throw new OrderServiceError("INVALID_ORDER_STATE", "Cancelled order cannot be served.", 409);
+      if (row.status !== "Ready") {
+        throw new OrderServiceError(
+          "INVALID_ORDER_STATE",
+          `Only Ready orders can be marked Served (current status: ${row.status}).`,
+          409
+        );
       }
       await client.query(
         `UPDATE orders SET status = 'Served', updated_at = now() WHERE id = $1`,

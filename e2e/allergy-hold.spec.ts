@@ -6,6 +6,7 @@ import {
   getDbKitchenTicketsForOrder,
   getDbMenuItems,
   getDbOrdersForSession,
+  getDbTableSessionAllergyHold,
 } from "./helpers/db.js";
 import { attachPageErrorGuard } from "./helpers/network-guard.js";
 import { E2E_FIXTURE, resetAndSeedE2eDatabase } from "./helpers/seed-e2e.js";
@@ -15,7 +16,7 @@ test.describe("Allergy Hold & Waiter Check", () => {
     await resetAndSeedE2eDatabase();
   });
 
-  test("holds order with allergy note, keeps out of kitchen until waiter checks & accepts, updates diner, and deletes allergy text after served", async ({
+  test("holds table & orders on allergy submit, holds second order, clears on waiter check, and deletes allergy text on Served", async ({
     browser,
     baseURL,
   }) => {
@@ -47,7 +48,7 @@ test.describe("Allergy Hold & Waiter Check", () => {
       });
       expect(add2.ok()).toBe(true);
 
-      // 1. Controller adds an allergy note at submit
+      // 1. Controller adds an allergy note at submit -> holds order AND table session
       const page1 = await diner1.newPage();
       const guard1 = attachPageErrorGuard(page1);
       await page1.goto("/table/cart");
@@ -69,6 +70,9 @@ test.describe("Allergy Hold & Waiter Check", () => {
       expect(dbOrders[0].status).toBe("Allergy check pending");
       expect(dbOrders[0].allergyHold).toBe(true);
 
+      let sessionHold = await getDbTableSessionAllergyHold(E2E_FIXTURE.tables.t1.sessionId);
+      expect(sessionHold.allergyHold).toBe(true);
+
       let allergyRows = await getDbAllergyDeclarationsForOrder(heldOrderId);
       expect(allergyRows).toHaveLength(1);
       expect(allergyRows[0].detailsText).toBe(allergyNote);
@@ -80,9 +84,7 @@ test.describe("Allergy Hold & Waiter Check", () => {
       await expect(kitchenPage.getByText("No active kitchen tickets.")).toBeVisible();
       expect(await getDbKitchenTicketsForOrder(heldOrderId)).toHaveLength(0);
 
-      // 3. Second order from the same table while first order is "Allergy check pending"
-      // Actual behaviour: table_sessions.allergy_hold is not set by cart submit (only by AI chat),
-      // so a second order without an allergy note submits as "Sent" rather than being held.
+      // 3. Second order from the same table without an allergy note is ALSO held
       const addSecond = await diner1.request.post(API_PATHS.CART_ITEMS, {
         headers: { "X-Requested-With": "fetch" },
         data: { menuItemId: alooBiryani.id, quantity: 1, expectedVersion: 0 },
@@ -99,7 +101,10 @@ test.describe("Allergy Hold & Waiter Check", () => {
       });
       expect(submitSecond.ok()).toBe(true);
       const secondOrder = (await submitSecond.json()).order;
-      expect(secondOrder.status).toBe("Sent");
+      expect(secondOrder.status).toBe("Allergy check pending");
+      expect(secondOrder.allergyHold).toBe(true);
+      expect(await getDbAllergyDeclarationsForOrder(secondOrder.id)).toHaveLength(0);
+      expect(await getDbKitchenTicketsForOrder(secondOrder.id)).toHaveLength(0);
 
       // 4. Waiter records the check with the kitchen, edits the held order, then accepts
       const waiterPage = await waiter.newPage();
@@ -118,8 +123,9 @@ test.describe("Allergy Hold & Waiter Check", () => {
         .click();
       await expect(heldOrderCard.getByText("2x Mutton Biryani (Full)")).toBeVisible();
 
-      // Diner sees the update on /table/orders
+      // Diner sees the table allergy banner and the edited item on /table/orders
       await page1.goto("/table/orders");
+      await expect(page1.getByTestId("diner-table-allergy-banner")).toBeVisible();
       const dinerHeldCard = page1
         .locator("div")
         .filter({ hasText: `Order #${heldOrderId.slice(0, 8)}` })
@@ -127,24 +133,61 @@ test.describe("Allergy Hold & Waiter Check", () => {
         .last();
       await expect(dinerHeldCard.getByText("2x Mutton Biryani (Full)")).toBeVisible();
 
-      // Waiter records allergy check & accepts
+      // Waiter records allergy check & accepts -> clears table hold and records actor
       await heldOrderCard
         .getByRole("button", { name: "Confirm Kitchen/Guest Allergy Check & Accept" })
         .click();
       await expect(heldOrderCard.locator(".pill", { hasText: /^Accepted$/ })).toBeVisible();
 
+      sessionHold = await getDbTableSessionAllergyHold(E2E_FIXTURE.tables.t1.sessionId);
+      expect(sessionHold.allergyHold).toBe(false);
+      expect(sessionHold.allergyHoldClearedBy).toBe(E2E_FIXTURE.staff.waiter.id);
+
       // Diner and kitchen see Accepted / QUEUED
       await expect(dinerHeldCard.locator(".pill", { hasText: /^Accepted$/ })).toBeVisible();
       await expect(kitchenPage.getByText("QUEUED", { exact: true })).toBeVisible();
 
-      dbOrders = await getDbOrdersForSession(E2E_FIXTURE.tables.t1.sessionId);
-      const updatedHeld = dbOrders.find((o) => o.id === heldOrderId)!;
-      expect(updatedHeld.status).toBe("Accepted");
+      // 5. Third order submitted after hold is cleared is NOT held (goes straight to Sent)
+      const addThird = await diner1.request.post(API_PATHS.CART_ITEMS, {
+        headers: { "X-Requested-With": "fetch" },
+        data: { menuItemId: alooBiryani.id, quantity: 1, expectedVersion: 0 },
+      });
+      expect(addThird.ok()).toBe(true);
+      const thirdCart = (await addThird.json()).cart;
 
-      // Note: allergy_declarations row is retained during Accepted/Preparing/Ready and
-      // deleted in orders.service.ts on Served (markOrderServed) or Cancelled (cancelOrder).
+      const submitThird = await diner1.request.post(API_PATHS.CART_SUBMIT, {
+        headers: { "X-Requested-With": "fetch" },
+        data: {
+          expectedVersion: thirdCart.version,
+          idempotencyKey: "third-order-after-clear",
+        },
+      });
+      expect(submitThird.ok()).toBe(true);
+      const thirdOrder = (await submitThird.json()).order;
+      expect(thirdOrder.status).toBe("Sent");
+      expect(thirdOrder.allergyHold).toBe(false);
+
+      // 6. Kitchen starts & marks Ready, waiter clicks Mark Served -> allergy text deleted from DB
+      const startRes = await kitchen.request.post(
+        `${API_PATHS.KITCHEN_TICKETS}/${heldOrderId}/start`,
+        { headers: { "X-Requested-With": "fetch" } }
+      );
+      expect(startRes.ok()).toBe(true);
+
+      const readyRes = await kitchen.request.post(
+        `${API_PATHS.KITCHEN_TICKETS}/${heldOrderId}/ready`,
+        { headers: { "X-Requested-With": "fetch" } }
+      );
+      expect(readyRes.ok()).toBe(true);
+
+      await waiterPage.reload();
+      await waiterPage.getByTestId(`waiter-mark-served-${heldOrderId}`).click();
+      await expect(heldOrderCard.locator(".pill", { hasText: /^Served$/ })).toBeVisible();
+
+      dbOrders = await getDbOrdersForSession(E2E_FIXTURE.tables.t1.sessionId);
+      expect(dbOrders.find((o) => o.id === heldOrderId)?.status).toBe("Served");
       allergyRows = await getDbAllergyDeclarationsForOrder(heldOrderId);
-      expect(allergyRows).toHaveLength(1);
+      expect(allergyRows).toHaveLength(0);
 
       guard1.assertNoUnexpectedErrors();
       waiterGuard.assertNoUnexpectedErrors();

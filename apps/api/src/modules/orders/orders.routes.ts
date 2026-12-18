@@ -110,15 +110,35 @@ export function createOrdersRouter(
   router.post(
     `${API_PATHS.ORDERS_GUEST}/:orderId/allergy-check`,
     staffAuth,
-    waiterOnly,
+    waiterOrAdmin,
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const order = await ordersService.recordAllergyCheckAndAccept(
           req.staffSession!.restaurantId,
           req.staffSession!.staffId,
-          String(req.params.orderId ?? "")
+          String(req.params.orderId ?? ""),
+          req.staffSession!.role
         );
         res.json({ order });
+      } catch (err) {
+        handleOrderError(err, res, next);
+      }
+    }
+  );
+
+  router.post(
+    `${API_PATHS.ORDERS_GUEST}/:orderId/served`,
+    staffAuth,
+    waiterOrAdmin,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        await ordersService.markOrderServed(
+          req.staffSession!.restaurantId,
+          req.staffSession!.staffId,
+          String(req.params.orderId ?? ""),
+          req.staffSession!.role
+        );
+        res.json({ ok: true });
       } catch (err) {
         handleOrderError(err, res, next);
       }

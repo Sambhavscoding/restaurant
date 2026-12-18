@@ -353,7 +353,6 @@ export function WaiterOrdersPanel() {
                       <button
                         type="button"
                         className="btn btn-primary btn-sm"
-                        disabled={order.sessionAllergyHold}
                         onClick={() =>
                           void postAction(
                             `${API_PATHS.ORDERS_GUEST}/${order.id}/allergy-check`,
@@ -361,9 +360,22 @@ export function WaiterOrdersPanel() {
                           )
                         }
                       >
-                        {order.sessionAllergyHold
-                          ? "Accept Disabled (Allergy Hold)"
-                          : "Confirm Kitchen/Guest Allergy Check & Accept"}
+                        Confirm Kitchen/Guest Allergy Check &amp; Accept
+                      </button>
+                    )}
+                    {order.status === "Ready" && (
+                      <button
+                        type="button"
+                        data-testid={`waiter-mark-served-${order.id}`}
+                        className="btn btn-primary btn-sm"
+                        onClick={() =>
+                          void postAction(
+                            `${API_PATHS.ORDERS_GUEST}/${order.id}/served`,
+                            `Marked order for Table ${order.tableNumber} as Served.`
+                          )
+                        }
+                      >
+                        Mark Served
                       </button>
                     )}
                   </div>
