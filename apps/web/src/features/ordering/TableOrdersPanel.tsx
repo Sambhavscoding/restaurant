@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   API_PATHS,
@@ -20,8 +20,19 @@ const REQUEST_LABELS: Array<{ type: ServiceRequestType; label: string }> = [
   { type: "cleaning", label: "Cleaning" },
 ];
 
+function formatPrepTimer(expectedReadyAt: string, nowMs: number): string {
+  const diffSec = Math.round((new Date(expectedReadyAt).getTime() - nowMs) / 1000);
+  if (diffSec <= 0) {
+    return "Ready soon";
+  }
+  const mins = Math.floor(diffSec / 60);
+  const secs = diffSec % 60;
+  return `Est. ${mins}m ${String(secs).padStart(2, "0")}s`;
+}
+
 export function TableOrdersPanel() {
   const [orders, setOrders] = useState<OrderDto[]>([]);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [bill, setBill] = useState<BillDto | null>(null);
   const [splitCount, setSplitCount] = useState(2);
   const [requests, setRequests] = useState<ServiceRequestDto[]>([]);
@@ -66,6 +77,11 @@ export function TableOrdersPanel() {
       void loadData(true);
     },
   });
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   async function handleServiceRequest(requestType: ServiceRequestType) {
     setError(null);
@@ -245,15 +261,25 @@ export function TableOrdersPanel() {
               >
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
                   <strong className="mono" style={{ fontSize: "14px" }}>Order #{order.id.slice(0, 8)}</strong>
-                  <span
-                    className={`pill ${
-                      order.status === "Cancelled" || order.status === "Allergy check pending"
-                        ? "pill-danger"
-                        : "pill-green"
-                    }`}
-                  >
-                    {order.status}
-                  </span>
+                  <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
+                    {order.status === "Preparing" && order.expectedReadyAt && (
+                      <span
+                        className="pill pill-amber mono"
+                        data-testid={`diner-prep-timer-${order.id}`}
+                      >
+                        {formatPrepTimer(order.expectedReadyAt, nowMs)}
+                      </span>
+                    )}
+                    <span
+                      className={`pill ${
+                        order.status === "Cancelled" || order.status === "Allergy check pending"
+                          ? "pill-danger"
+                          : "pill-green"
+                      }`}
+                    >
+                      {order.status}
+                    </span>
+                  </div>
                 </div>
                 <ul className="list" style={{ fontSize: "13px" }}>
                   {order.items.map((item) => (

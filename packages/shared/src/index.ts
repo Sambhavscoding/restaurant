@@ -451,6 +451,7 @@ export interface OrderDto {
   taxPaise: number;
   totalPaise: number;
   items: OrderItemDto[];
+  expectedReadyAt?: string | null;
   createdAt: string;
 }
 
