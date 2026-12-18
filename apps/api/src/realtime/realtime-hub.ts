@@ -723,6 +723,20 @@ export class RealtimeHub {
       },
       paymentEvents: {
         onBillPaid: (event) => {
+          this.broadcast(
+            {
+              type: "bill.paid",
+              restaurantId: event.restaurantId,
+              tableSessionId: event.tableSessionId,
+              payload: {
+                billId: event.billId,
+                paidMethod: event.paidMethod,
+              },
+            },
+            (c) =>
+              c.actorType === "staff" ||
+              (c.actorType === "guest" && c.tableSessionId === event.tableSessionId)
+          );
           for (const client of [...this.clients]) {
             if (
               client.restaurantId === event.restaurantId &&
@@ -736,18 +750,6 @@ export class RealtimeHub {
               );
             }
           }
-          this.broadcast(
-            {
-              type: "bill.paid",
-              restaurantId: event.restaurantId,
-              tableSessionId: event.tableSessionId,
-              payload: {
-                billId: event.billId,
-                paidMethod: event.paidMethod,
-              },
-            },
-            (c) => c.actorType === "staff"
-          );
         },
       },
       recoveryEvents: {

@@ -73,7 +73,17 @@ export function TableOrdersPanel() {
   const realtimeState = useRealtime({
     actorType: "guest",
     onFetchSnapshot: () => loadData(orders.length > 0),
-    onEvent: () => {
+    onEvent: (event) => {
+      if (event.type === "bill.paid") {
+        const paidMethod = (event.payload.paidMethod as BillDto["paidMethod"]) ?? "cash";
+        setBill((prev) =>
+          prev
+            ? { ...prev, status: "paid", paidMethod, hasPendingOnlineAttempt: false }
+            : prev
+        );
+        setNotice("Payment received! Thank you for dining with us.");
+        return;
+      }
       void loadData(true);
     },
   });

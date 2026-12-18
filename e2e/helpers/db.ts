@@ -310,3 +310,49 @@ export async function getDbTableSessionAllergyHold(tableSessionId: string): Prom
     };
   });
 }
+
+export interface DbBillRow {
+  id: string;
+  status: string;
+  subtotalPaise: number;
+  taxPaise: number;
+  totalPaise: number;
+  gstRateBps: number;
+  paidMethod: string | null;
+}
+
+export async function getDbBillForSession(tableSessionId: string): Promise<DbBillRow | null> {
+  return queryE2eDb(async (client) => {
+    const res = await client.query<{
+      id: string;
+      status: string;
+      subtotal_paise: number;
+      tax_paise: number;
+      total_paise: number;
+      gst_rate_bps: number;
+      paid_method: string | null;
+    }>(
+      `SELECT b.id, b.status, b.subtotal_paise, b.tax_paise, b.total_paise,
+              o.gst_rate_bps, b.paid_method
+       FROM bills b
+       JOIN table_sessions ts ON ts.id = b.table_session_id
+       JOIN tables t ON t.id = ts.table_id
+       JOIN outlets o ON o.id = t.outlet_id
+       WHERE b.table_session_id = $1
+       ORDER BY b.created_at DESC
+       LIMIT 1`,
+      [tableSessionId]
+    );
+    const r = res.rows[0];
+    if (!r) return null;
+    return {
+      id: r.id,
+      status: r.status,
+      subtotalPaise: Number(r.subtotal_paise),
+      taxPaise: Number(r.tax_paise),
+      totalPaise: Number(r.total_paise),
+      gstRateBps: Number(r.gst_rate_bps),
+      paidMethod: r.paid_method,
+    };
+  });
+}
