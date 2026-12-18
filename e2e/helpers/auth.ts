@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
 import type { Browser, BrowserContext } from "@playwright/test";
-import { API_PATHS, STAFF_SESSION_COOKIE_NAME } from "@restaurant/shared";
+import { API_PATHS } from "@restaurant/shared";
 import { createE2eAdminClient, E2E_FIXTURE } from "./seed-e2e.js";
+
+const STAFF_SESSION_COOKIE_NAME = "ro_staff_session";
 
 export type E2eRole = "diner" | "admin" | "waiter" | "kitchen";
 
