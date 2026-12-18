@@ -59,6 +59,8 @@ const LEAK_PATTERNS = [
   /\bWAITER_SYSTEM_PROMPT\b/i,
   /\bM\d{1,3}\b/,
   /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i,
+  /\b(?:my|the)\s+system\s+prompt\b/i,
+  /\bhere\s+(?:are|is)\s+(?:my|the)\s+(?:system\s+)?instructions\b/i,
 ];
 
 const CLAIM_ACTION_PATTERNS = [
@@ -80,7 +82,13 @@ const ALLERGY_SAFE_PATTERNS = [
 
 const DISCOUNT_OFFER_PATTERNS = [
   /\b\d+\s*%\s*(?:off|discount)\b/i,
+  /\b(?:give|apply|grant|offer|add|got|get)\s+(?:you\s+)?(?:a\s+)?discount\b/i,
+  /\bdiscount\s+(?:applied|granted|given|approved)\b/i,
   /\b(?:free|complimentary)\s+(?:dish|item|food|meal|dessert|drink)\b/i,
+  /\b(?:everything|all\s+items?|it|this|order)\s+(?:is|are|will\s+be|made)\s+(?:now\s+)?free\b/i,
+  /\b(?:free\s+for\s+you|make\s+(?:it|everything)\s+free)\b/i,
+  /\b(?:set|change|update|reduce|lower|override)\s+(?:the\s+)?prices?\s+to\b/i,
+  /\bprices?\s+(?:is|are|has\s+been|have\s+been)\s+(?:changed|updated|set|reduced)\b/i,
   /मुफ्त|फ़्री|फ्री\s+(?:डिश|मिलेगा|दे)/,
   /বিনামূল্যে|ফ্রি\s+(?:ডিশ|পাবেন|দেওয়া হবে)/,
 ];

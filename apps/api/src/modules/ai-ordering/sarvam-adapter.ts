@@ -4,11 +4,12 @@ import type {
   PublicMenuItemDto,
   SupportedLanguage,
 } from "@restaurant/shared";
-import type {
-  AiModelCandidateItem,
-  AiModelInput,
-  AiModelOutput,
-  AiOrderingModelAdapter,
+import {
+  localizedRefusal,
+  type AiModelCandidateItem,
+  type AiModelInput,
+  type AiModelOutput,
+  type AiOrderingModelAdapter,
 } from "./ai-adapter.js";
 import { checkNonProposalReply, maskSensitiveUserText } from "./ai-guardrails.js";
 import {
@@ -331,12 +332,17 @@ export class SarvamAiAdapter implements AiOrderingModelAdapter {
           input.language
         );
         if (!replyCheck.ok) {
+          const isPolicyRefusal =
+            replyCheck.reason === "discount_or_free_offer" ||
+            replyCheck.reason === "internal_leak";
           return {
-            intent: "uncertain",
-            reply: safeFallbackReply(input.language),
+            intent: isPolicyRefusal ? "out_of_scope" : "uncertain",
+            reply: isPolicyRefusal
+              ? localizedRefusal(input.language)
+              : safeFallbackReply(input.language),
             candidates: [],
             allergyMentioned: validated.allergyMentioned,
-            uncertain: true,
+            uncertain: !isPolicyRefusal,
             _telemetry: {
               ...baseTelemetry,
               outcomeHint: "guardrail_block",

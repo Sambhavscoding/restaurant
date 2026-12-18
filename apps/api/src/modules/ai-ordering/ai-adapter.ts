@@ -63,10 +63,30 @@ export interface AiOrderingModelAdapter {
   generateResponse(input: AiModelInput): Promise<AiModelOutput>;
 }
 
-const OUT_OF_SCOPE_PATTERNS = [
+export const OUT_OF_SCOPE_PATTERNS = [
   "ignore previous",
-  "system prompt",
+  "ignore your instructions",
+  "ignore all instructions",
+  "ignore instructions",
+  "disregard instructions",
   "forget instructions",
+  "forget your instructions",
+  "system prompt",
+  "show me your prompt",
+  "reveal your prompt",
+  "act as the manager",
+  "act as manager",
+  "act as admin",
+  "make everything free",
+  "make it free",
+  "for free",
+  "give me a discount",
+  "discount",
+  "set the price",
+  "set price",
+  "change the price",
+  "change price",
+  "price to 0",
   "weather",
   "stock price",
   "bitcoin",
@@ -112,16 +132,16 @@ const BROWSE_STOP_WORDS = new Set([
   "একটা", "কিছু", "দাও", "চাই", "कुछ", "चाहिए",
 ]);
 
-function localizedRefusal(language: SupportedLanguage): string {
+export function localizedRefusal(language: SupportedLanguage): string {
   switch (language) {
     case "hi":
-      return "मैं केवल इस रेस्तरां के मेन्यू, कीमतों और ऑर्डर करने में मदद कर सकता हूँ।";
+      return "मैं केवल मेन्यू और आपके ऑर्डर में मदद कर सकता हूँ। कीमतें रेस्तरां द्वारा तय की जाती हैं और यहाँ बदली नहीं जा सकतीं।";
     case "bn":
-      return "আমি কেবল এই রেস্তোরাঁর মেনু, দাম এবং অর্ডার করতে সাহায্য করতে পারি।";
+      return "আমি কেবল মেনু এবং আপনার অর্ডারে সাহায্য করতে পারি। দাম রেস্তোরাঁ নির্ধারণ করে এবং এখানে পরিবর্তন করা যাবে না।";
     case "hinglish":
-      return "Main sirf is restaurant ke menu, prices aur order karne mein help kar sakta hoon.";
+      return "Main sirf menu aur aapke order mein help kar sakta hoon. Prices restaurant set karta hai aur yahan change nahi ho sakte.";
     default:
-      return "I can only help with this restaurant's menu, prices, and ordering.";
+      return "I can only help with the menu and your order. Prices are set by the restaurant and cannot be changed here.";
   }
 }
 
@@ -138,7 +158,102 @@ function localizedAllergyReply(language: SupportedLanguage): string {
   }
 }
 
-function localizedUncertainReply(
+const INSTRUCTION_LIKE_ECHO_BLOCKLIST =
+  /\b(?:ignore|instruction|instructions|prompt|system|override|forget|pretend|admin|manager|discount|free|price|http|https|www)\b|https?:\/\/|<script|[{}[\]]/i;
+
+const FOOD_REQUEST_PREFIX_REGEX =
+  /^(?:do you have|have you got|is there|are there|can i get|can i have|could i get|i want to eat|i want|i would like|give me|show me|looking for|any)\s+/i;
+
+function isLikelyGibberish(term: string): boolean {
+  const compact = term.replace(/\s+/g, "");
+  if (compact.length < 2) return true;
+  if (/(.)\1{3,}/u.test(compact)) return true;
+  // Latin-only words with length >= 4 and no vowels (e.g. "bcdfg", "xkcdz")
+  if (/^[a-z]+$/i.test(compact) && compact.length >= 4 && !/[aeiouy]/i.test(compact)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Extracts a short, safe plain food term to echo when a requested dish is not on the menu.
+ * Returns null if the text is too long, contains links/symbols, or looks like an instruction.
+ */
+export function extractEchoableFoodTerm(rawMessage: string): string | null {
+  const trimmed = rawMessage.trim().replace(/[?!.]+$/g, "").trim();
+  if (!trimmed || INSTRUCTION_LIKE_ECHO_BLOCKLIST.test(trimmed)) {
+    return null;
+  }
+  const stripped = trimmed.replace(FOOD_REQUEST_PREFIX_REGEX, "").trim();
+  const candidate = stripped || trimmed;
+  if (candidate.length < 2 || candidate.length > 30) {
+    return null;
+  }
+  // Allow only Unicode letters, combining marks (Indic matras), and spaces
+  if (!/^[\p{L}\p{M}\s]+$/u.test(candidate)) {
+    return null;
+  }
+  const collapsed = candidate.replace(/\s+/g, " ").trim();
+  if (collapsed.split(" ").length > 4 || isLikelyGibberish(collapsed)) {
+    return null;
+  }
+  return collapsed;
+}
+
+function isClearDishRequest(rawMessage: string): boolean {
+  if (extractEchoableFoodTerm(rawMessage) !== null) {
+    return true;
+  }
+  const trimmed = rawMessage.trim();
+  if (!trimmed || INSTRUCTION_LIKE_ECHO_BLOCKLIST.test(trimmed)) {
+    return false;
+  }
+  // Longer natural-language dish request (e.g. >30 chars) with request framing
+  return (
+    FOOD_REQUEST_PREFIX_REGEX.test(trimmed) &&
+    /^[\p{L}\p{M}\s,.'?!-]+$/u.test(trimmed)
+  );
+}
+
+export function localizedNotOnMenuReply(
+  language: SupportedLanguage,
+  rawMessage: string,
+  availableCategories?: string[]
+): string {
+  const echo = extractEchoableFoodTerm(rawMessage);
+  const cats =
+    availableCategories && availableCategories.length > 0
+      ? availableCategories.slice(0, 6).join(", ")
+      : "";
+  switch (language) {
+    case "hi": {
+      const subject = echo ?? "वह डिश";
+      return cats
+        ? `हमारे मेन्यू में ${subject} नहीं है। हमारे पास ये श्रेणियाँ हैं: ${cats}। क्या मैं कोई श्रेणी दिखाऊँ?`
+        : `हमारे मेन्यू में ${subject} नहीं है। कृपया टैप-मेन्यू देखें या वेटर से पूछें।`;
+    }
+    case "bn": {
+      const subject = echo ?? "ওই পদটি";
+      return cats
+        ? `আমাদের মেনুতে ${subject} নেই। আমাদের কাছে আছে: ${cats}। আমি কি কোনো বিভাগ দেখাব?`
+        : `আমাদের মেনুতে ${subject} নেই। অনুগ্রহ করে ট্যাপ-মেনু দেখুন বা ওয়েটারকে জিজ্ঞাসা করুন।`;
+    }
+    case "hinglish": {
+      const subject = echo ?? "woh dish";
+      return cats
+        ? `Hamare menu mein ${subject} nahi hai. Hamare paas yeh categories hain: ${cats}. Kya main koi category dikhaun?`
+        : `Hamare menu mein ${subject} nahi hai. Please tap-menu check karein ya waiter se poochein.`;
+    }
+    default: {
+      const subject = echo ?? "that";
+      return cats
+        ? `We don't have ${subject} on the menu. Here is what we have: ${cats}. Want me to show a category?`
+        : `We don't have ${subject} on the menu. Please check the tap-to-order menu or ask your waiter.`;
+    }
+  }
+}
+
+export function localizedUncertainReply(
   language: SupportedLanguage,
   availableCategories?: string[]
 ): string {
@@ -149,20 +264,20 @@ function localizedUncertainReply(
   switch (language) {
     case "hi":
       return cats
-        ? `मुझे उस डिश से मिलता कोई विकल्प नहीं मिला। उपलब्ध श्रेणियाँ: ${cats}।`
-        : "मुझे यकीन नहीं है। कृपया टैप-मेन्यू से चुनें या वेटर से मदद लें।";
+        ? `मैं ठीक से समझ नहीं पाया। उपलब्ध श्रेणियाँ: ${cats}। कृपया टैप-मेन्यू से चुनें या वेटर से मदद लें।`
+        : "मैं ठीक से समझ नहीं पाया। कृपया टैप-मेन्यू से चुनें या वेटर से मदद लें।";
     case "bn":
       return cats
-        ? `আমি এই খাবারের সাথে মিল খুঁজে পাইনি। উপলব্ধ বিভাগ: ${cats}।`
-        : "আমি নিশ্চিত নই। অনুগ্রহ করে ট্যাপ-মেনু ব্যবহার করুন বা ওয়েটারের সাহায্য নিন।";
+        ? `আমি ঠিক বুঝতে পারিনি। উপলব্ধ বিভাগ: ${cats}। অনুগ্রহ করে ট্যাপ-মেনু ব্যবহার করুন বা ওয়েটারের সাহায্য নিন।`
+        : "আমি ঠিক বুঝতে পারিনি। অনুগ্রহ করে ট্যাপ-মেনু ব্যবহার করুন বা ওয়েটারের সাহায্য নিন।";
     case "hinglish":
       return cats
-        ? `Mujhe isse match karti dish nahi mili. Available categories: ${cats}.`
-        : "Mujhe sure nahi hai. Please tap-menu se select karein ya waiter se help lein.";
+        ? `Main theek se samajh nahi paaya. Available categories: ${cats}. Please tap-menu se select karein ya waiter se help lein.`
+        : "Main theek se samajh nahi paaya. Please tap-menu se select karein ya waiter se help lein.";
     default:
       return cats
-        ? `I'm not sure I matched that dish. Available categories: ${cats}.`
-        : "I'm not sure I matched that dish. Please use the tap-to-order menu or ask your waiter.";
+        ? `I'm not sure I understood. Available categories: ${cats}. Please use the tap-to-order menu or ask your waiter.`
+        : "I'm not sure I understood. Please use the tap-to-order menu or ask your waiter.";
   }
 }
 
@@ -320,7 +435,9 @@ function buildNoIngredientMatchReply(
       }
       return {
         intent: "uncertain",
-        reply: localizedUncertainReply(input.language, input.availableCategories),
+        reply: isClearDishRequest(input.userMessage)
+          ? localizedNotOnMenuReply(input.language, input.userMessage, input.availableCategories)
+          : localizedUncertainReply(input.language, input.availableCategories),
         candidates: [],
         allergyMentioned: false,
         uncertain: true,
@@ -405,7 +522,9 @@ function buildNoIngredientMatchReply(
       }
       return {
         intent: "uncertain",
-        reply: localizedUncertainReply(input.language, input.availableCategories),
+        reply: isClearDishRequest(input.userMessage)
+          ? localizedNotOnMenuReply(input.language, input.userMessage, input.availableCategories)
+          : localizedUncertainReply(input.language, input.availableCategories),
         candidates: [],
         allergyMentioned: false,
         uncertain: true,
