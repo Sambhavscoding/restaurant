@@ -89,16 +89,27 @@ test.describe("Order Submit & Waiter Accept", () => {
       await expect(kitchenPage.getByText("No active kitchen tickets.")).toBeVisible();
       expect(await getDbKitchenTicketsForOrder(orderId)).toHaveLength(0);
 
-      // 6. Waiter edits the order before preparation (add, change quantity, remove)
-      const addItemRes = await waiter.request.post(
-        `${API_PATHS.ORDERS_GUEST}/${orderId}/items`,
-        {
-          headers: { "X-Requested-With": "fetch" },
-          data: { menuItemId: muttonKasha2.id, quantity: 1 },
-        }
+      // 6. Waiter edits the order before preparation via UI (add, change quantity, remove)
+      await waiterPage.getByTestId(`waiter-add-item-toggle-${orderId}`).click();
+      const picker = waiterPage.getByTestId(`waiter-add-picker-${orderId}`);
+      await expect(picker).toBeVisible();
+
+      // Sold-out item is excluded from the picker, and unverified item shows allergen badge
+      await expect(picker.getByText("Mutton Rezala")).toHaveCount(0);
+      await expect(
+        waiterPage
+          .getByTestId(`waiter-picker-item-${orderId}-${muttonFull.id}`)
+          .getByTestId("allergen-status-badge")
+      ).toHaveText("Allergen info not confirmed - ask staff");
+
+      await waiterPage.getByTestId(`waiter-add-search-${orderId}`).fill("Mutton Kasha (2Pc.)");
+      const kashaPickerRow = waiterPage.getByTestId(
+        `waiter-picker-item-${orderId}-${muttonKasha2.id}`
       );
-      expect(addItemRes.ok()).toBe(true);
-      await waiterPage.reload();
+      await expect(kashaPickerRow.getByTestId("allergen-status-badge")).toHaveText(
+        "Contains: mustard"
+      );
+      await waiterPage.getByTestId(`waiter-add-submit-${orderId}-${muttonKasha2.id}`).click();
       await expect(waiterPage.getByText("1x Mutton Kasha (2Pc.)")).toBeVisible();
 
       await waiterPage
@@ -128,10 +139,11 @@ test.describe("Order Submit & Waiter Accept", () => {
       await expect(waiterPage.locator(".pill", { hasText: /^Accepted$/ })).toBeVisible();
       await expect(page1.locator(".pill", { hasText: /^Accepted$/ })).toBeVisible();
 
-      // Kitchen screen now shows the accepted ticket
+      // Kitchen screen now shows the accepted ticket (and has no Add Item control)
       await expect(kitchenPage.getByText("QUEUED", { exact: true })).toBeVisible();
       await expect(kitchenPage.getByText("3x Mutton Biryani (Full)")).toBeVisible();
       await expect(kitchenPage.getByText("1x Mutton Kasha (2Pc.)")).toBeVisible();
+      await expect(kitchenPage.getByRole("button", { name: /\+ Add Item/i })).toHaveCount(0);
 
       dbOrders = await getDbOrdersForSession(E2E_FIXTURE.tables.t1.sessionId);
       expect(dbOrders[0].status).toBe("Accepted");
