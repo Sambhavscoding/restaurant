@@ -179,6 +179,8 @@ export async function resetAndSeedE2eDatabase(): Promise<void> {
       descIsAi: boolean;
       pricePaise: number;
       dietaryTag: "veg" | "non_veg";
+      allergenTags?: string[];
+      allergenVerified?: boolean;
       isAvailable: boolean;
       aliases: string[];
     }> = [
@@ -192,6 +194,8 @@ export async function resetAndSeedE2eDatabase(): Promise<void> {
         descIsAi: true,
         pricePaise: 16000,
         dietaryTag: "non_veg",
+        allergenTags: ["dairy"],
+        allergenVerified: false,
         isAvailable: true,
         aliases: ["mutton biryani"],
       },
@@ -218,6 +222,8 @@ export async function resetAndSeedE2eDatabase(): Promise<void> {
         descIsAi: true,
         pricePaise: 13000,
         dietaryTag: "non_veg",
+        allergenTags: ["mustard"],
+        allergenVerified: true,
         isAvailable: true,
         aliases: ["mutton kosha"],
       },
@@ -296,6 +302,8 @@ export async function resetAndSeedE2eDatabase(): Promise<void> {
         descIsAi: false,
         pricePaise: 7000,
         dietaryTag: "veg",
+        allergenTags: [],
+        allergenVerified: true,
         isAvailable: true,
         aliases: ["veg biryani"],
       },
@@ -306,9 +314,9 @@ export async function resetAndSeedE2eDatabase(): Promise<void> {
         `INSERT INTO menu_items (
            id, restaurant_id, category_id, name_en, name_hi, name_bn,
            description_en, description_is_ai, price_paise, prep_minutes,
-           dietary_tag, is_available, is_active, search_aliases
+           dietary_tag, allergen_tags, allergen_verified, is_available, is_active, search_aliases
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 15, $10, $11, true, $12)`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 15, $10, $11, $12, $13, true, $14)`,
         [
           item.id,
           E2E_FIXTURE.restaurantId,
@@ -320,6 +328,8 @@ export async function resetAndSeedE2eDatabase(): Promise<void> {
           item.descIsAi,
           item.pricePaise,
           item.dietaryTag,
+          item.allergenTags ?? [],
+          item.allergenVerified ?? false,
           item.isAvailable,
           item.aliases,
         ]

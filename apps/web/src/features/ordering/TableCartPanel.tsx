@@ -8,6 +8,7 @@ import {
   type TableCartDto,
   type TableCartItemDto,
 } from "@restaurant/shared";
+import { AllergenStatusBadge } from "@/components/AllergenStatusBadge";
 import { ConnectionStatusBanner } from "@/components/ConnectionStatusBanner";
 import { useRealtime } from "@/lib/realtime/useRealtime";
 
@@ -279,6 +280,7 @@ export function TableCartPanel() {
                 {cart.items.map((item) => (
                   <div
                     key={item.id}
+                    data-testid={`cart-item-${item.menuItemId}`}
                     style={{
                       background: "var(--bg)",
                       border: "1px solid var(--border)",
@@ -296,6 +298,12 @@ export function TableCartPanel() {
                       <div className="meta" style={{ fontSize: "12px" }}>
                         ₹{(item.unitPricePaise / 100).toFixed(0)} each
                       </div>
+                      <div style={{ marginTop: "4px" }}>
+                        <AllergenStatusBadge
+                          allergenVerified={Boolean(item.allergenVerified)}
+                          verifiedAllergenTags={item.verifiedAllergenTags ?? []}
+                        />
+                      </div>
                       {item.notes && (
                         <div className="meta" style={{ fontSize: "12px", marginTop: "2px" }}>
                           Note: {item.notes}
@@ -305,17 +313,23 @@ export function TableCartPanel() {
                     <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
                       <button
                         type="button"
+                        data-testid={`cart-dec-${item.menuItemId}`}
                         className="btn btn-sm"
                         disabled={updatingItemId === item.id}
                         onClick={() => void handleUpdateQty(item, item.quantity - 1)}
                       >
                         -
                       </button>
-                      <strong className="mono" style={{ minWidth: "20px", textAlign: "center" }}>
+                      <strong
+                        data-testid={`cart-qty-${item.menuItemId}`}
+                        className="mono"
+                        style={{ minWidth: "20px", textAlign: "center" }}
+                      >
                         {updatingItemId === item.id ? <span className="spinner" /> : item.quantity}
                       </strong>
                       <button
                         type="button"
+                        data-testid={`cart-inc-${item.menuItemId}`}
                         className="btn btn-sm"
                         disabled={updatingItemId === item.id}
                         onClick={() => void handleUpdateQty(item, item.quantity + 1)}

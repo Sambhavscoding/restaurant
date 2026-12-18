@@ -11,6 +11,7 @@ import {
   type PublicMenuResponse,
   type TableCartDto,
 } from "@restaurant/shared";
+import { AllergenStatusBadge } from "@/components/AllergenStatusBadge";
 import { ConnectionStatusBanner } from "@/components/ConnectionStatusBanner";
 import { useRealtime } from "@/lib/realtime/useRealtime";
 
@@ -257,6 +258,7 @@ export function TapMenuPanel() {
           visibleItems.map((item) => (
             <article
               key={item.id}
+              data-testid={`menu-item-${item.id}`}
               className="card-compact"
               style={{ display: "flex", flexDirection: "column", gap: "10px" }}
             >
@@ -279,13 +281,12 @@ export function TapMenuPanel() {
                     </span>
                     <span className="pill pill-neutral">~{item.prepMinutes} min</span>
                   </div>
-                  {item.allergenVerified && item.verifiedAllergenTags.length > 0 && (
-                    <div>
-                      <span className="pill pill-amber">
-                        Contains: {item.verifiedAllergenTags.join(", ")}
-                      </span>
-                    </div>
-                  )}
+                  <div>
+                    <AllergenStatusBadge
+                      allergenVerified={item.allergenVerified}
+                      verifiedAllergenTags={item.verifiedAllergenTags}
+                    />
+                  </div>
                 </div>
                 <strong className="mono" style={{ fontSize: "15px", flexShrink: 0 }}>
                   ₹{(item.pricePaise / 100).toFixed(0)}
@@ -316,6 +317,7 @@ export function TapMenuPanel() {
                 />
                 <button
                   type="button"
+                  data-testid={`menu-add-${item.id}`}
                   className="btn btn-primary btn-sm"
                   disabled={addingItemId === item.id}
                   onClick={() => void handleAdd(item)}

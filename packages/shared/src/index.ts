@@ -363,6 +363,8 @@ export interface TableCartItemDto {
   quantity: number;
   notes: string;
   dietaryTag: DietaryTag;
+  allergenVerified?: boolean;
+  verifiedAllergenTags?: string[];
 }
 
 export interface TableCartDto {
