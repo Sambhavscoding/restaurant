@@ -59,6 +59,7 @@ interface OrderJoinedRow {
   subtotal_paise: number;
   tax_paise: number;
   total_paise: number;
+  expected_ready_at?: Date | null;
   created_at: Date;
   table_id: string;
   table_number: string;
@@ -181,6 +182,9 @@ export class OrdersService {
           gstRateBps: i.gst_rate_bps,
         })
       ),
+      expectedReadyAt: row.expected_ready_at
+        ? new Date(row.expected_ready_at).toISOString()
+        : null,
       createdAt: new Date(row.created_at).toISOString(),
       tableId: row.table_id,
       tableNumber: row.table_number,
@@ -202,7 +206,8 @@ export class OrdersService {
       const res = await client.query<OrderJoinedRow>(
         `SELECT o.id, o.restaurant_id, o.table_session_id, o.cart_id, o.cart_version,
                 o.status, o.allergy_hold, o.allergy_checked_by, o.allergy_checked_at,
-                NULL::text AS cancel_reason, o.subtotal_paise, o.tax_paise, o.total_paise, o.created_at,
+                NULL::text AS cancel_reason, o.subtotal_paise, o.tax_paise, o.total_paise,
+                o.expected_ready_at, o.created_at,
                 ts.table_id, t.table_number, t.assigned_waiter_id,
                 NULL::text AS allergy_details
          FROM orders o
@@ -228,6 +233,7 @@ export class OrdersService {
           taxPaise: dto.taxPaise,
           totalPaise: dto.totalPaise,
           items: dto.items,
+          expectedReadyAt: dto.expectedReadyAt ?? null,
           createdAt: dto.createdAt,
         });
       }
