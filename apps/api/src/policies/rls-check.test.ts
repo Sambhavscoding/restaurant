@@ -166,6 +166,33 @@ test("migrations enforce FORCE ROW LEVEL SECURITY and tenant_isolation on all do
   assert.match(m17, /DROP TABLE IF EXISTS kitchen_tickets/);
 });
 
+test("migration files have unique consecutive 4-digit numeric prefixes starting at 0001", async () => {
+  const entries = (await fs.readdir(MIGRATIONS_DIR))
+    .filter((f) => f.endsWith(".sql"))
+    .sort();
+  assert.ok(entries.length > 0, "Expected at least one migration file");
+
+  const seenPrefixes = new Map<number, string>();
+  for (let i = 0; i < entries.length; i++) {
+    const file = entries[i]!;
+    const match = /^(\d{4})_/.exec(file);
+    assert.ok(match, `Migration filename "${file}" must start with a 4-digit numeric prefix`);
+    const num = Number(match[1]);
+    const existing = seenPrefixes.get(num);
+    assert.equal(
+      existing,
+      undefined,
+      `Duplicate migration prefix ${match[1]}: "${existing}" and "${file}"`
+    );
+    seenPrefixes.set(num, file);
+    assert.equal(
+      num,
+      i + 1,
+      `Non-consecutive migration prefix in "${file}": expected ${String(i + 1).padStart(4, "0")}, got ${match[1]}`
+    );
+  }
+});
+
 test(
   "live PostgreSQL RLS check denies cross-restaurant reads and writes",
   { skip: !process.env.TEST_DATABASE_URL ? "TEST_DATABASE_URL not set" : false },
