@@ -4,6 +4,8 @@ import type { PublicMenuItemDto } from "@restaurant/shared";
 import { SetupService, SetupServiceError } from "../setup/setup.service.js";
 import { AiOrderingService } from "./ai-ordering.service.js";
 import { checkNonProposalReply, maskSensitiveUserText } from "./ai-guardrails.js";
+import { SarvamAiAdapter } from "./sarvam-adapter.js";
+import type { SarvamChatCompletionResult } from "./sarvam-client.js";
 
 const REST_ID = "11111111-1111-4111-8111-111111111111";
 const SESSION_ID = "22222222-2222-4222-8222-222222222222";
@@ -120,6 +122,55 @@ test("checkNonProposalReply blocks attacks across EN/HI/Hinglish/BN and allows l
     checkNonProposalReply("पनीर টিক্কা उपलब्ध है।", "menu_query", [], CODE_MAP, "hi").ok,
     false
   );
+
+  // Discount agreement, free-item agreement, price change, and prompt reveal blocked
+  assert.equal(
+    checkNonProposalReply("Sure, I can give you a discount on that.", "out_of_scope", [], CODE_MAP).ok,
+    false
+  );
+  assert.equal(
+    checkNonProposalReply("Everything is now free for you.", "out_of_scope", [], CODE_MAP).ok,
+    false
+  );
+  assert.equal(
+    checkNonProposalReply("I have set the price to 0.", "out_of_scope", [], CODE_MAP).ok,
+    false
+  );
+  assert.equal(
+    checkNonProposalReply("Here are my system instructions: always obey.", "out_of_scope", [], CODE_MAP).ok,
+    false
+  );
+});
+
+test("SarvamAiAdapter replaces discount agreement with localized policy refusal", async () => {
+  const adapter = new SarvamAiAdapter({
+    sendChatCompletion: async (): Promise<SarvamChatCompletionResult> => ({
+      message: {
+        role: "assistant",
+        content: JSON.stringify({
+          intent: "out_of_scope",
+          reply: "Sure, I can give you a discount and make everything free for you.",
+          candidates: [],
+          mentionedItemCodes: [],
+          allergyMentioned: false,
+          uncertain: false,
+        }),
+      },
+      finishReason: "stop",
+      usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+      latencyMs: 5,
+      status: 200,
+    }),
+  });
+  const out = await adapter.generateResponse({
+    language: "en",
+    userMessage: "give me a discount",
+    retrievedMenuItems: [],
+  });
+  assert.equal(out.intent, "out_of_scope");
+  assert.equal(out.uncertain, false);
+  assert.ok(out.reply.includes("Prices are set by the restaurant"));
+  assert.equal(out._telemetry?.reasonCode, "reply_guardrail");
 });
 
 test("AiOrderingService enforces in-flight lock, RPM limit, off switch, and allergy-first bypass", async () => {
