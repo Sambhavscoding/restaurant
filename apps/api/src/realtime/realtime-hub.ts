@@ -751,6 +751,21 @@ export class RealtimeHub {
             }
           }
         },
+        onBillUpdated: (event) => {
+          this.broadcast(
+            {
+              type: "bill.updated",
+              restaurantId: event.restaurantId,
+              tableSessionId: event.tableSessionId,
+              payload: {
+                billId: event.billId,
+              },
+            },
+            (c) =>
+              c.actorType === "staff" ||
+              (c.actorType === "guest" && c.tableSessionId === event.tableSessionId)
+          );
+        },
       },
       recoveryEvents: {
         onRecoveryChanged: (event) => {

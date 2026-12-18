@@ -28,6 +28,11 @@ export interface PaymentEventListener {
     billId: string;
     paidMethod: PaymentMethod;
   }) => void | Promise<void>;
+  onBillUpdated?: (event: {
+    restaurantId: string;
+    tableSessionId: string;
+    billId: string;
+  }) => void | Promise<void>;
 }
 
 interface ProviderLookupRow {
@@ -158,6 +163,241 @@ export class PaymentsService {
     });
   }
 
+  async createCashIntent(params: {
+    restaurantId: string;
+    tableSessionId: string;
+    idempotencyKey: string;
+  }): Promise<{ bill: BillDto; attempt: PaymentAttemptDto }> {
+    const cleanKey = params.idempotencyKey.trim();
+    if (!cleanKey || cleanKey.length > 120) {
+      throw new PaymentsServiceError(
+        "IDEMPOTENCY_KEY_REQUIRED",
+        "idempotencyKey is required.",
+        400
+      );
+    }
+
+    await this.billingService.recalculateAndGetBill(
+      params.restaurantId,
+      params.tableSessionId
+    );
+
+    const intentRes = await withTenantTransaction(this.pool, params.restaurantId, async (client) => {
+      const billRes = await client.query<BillRow>(
+        `SELECT b.*, ts.table_id, t.table_number, ol.gst_rate_bps
+         FROM bills b
+         JOIN table_sessions ts ON ts.restaurant_id = b.restaurant_id AND ts.id = b.table_session_id
+         JOIN tables t ON t.restaurant_id = ts.restaurant_id AND t.id = ts.table_id
+         JOIN outlets ol ON ol.restaurant_id = t.restaurant_id AND ol.id = t.outlet_id
+         WHERE b.table_session_id = $1
+         FOR UPDATE OF b`,
+        [params.tableSessionId]
+      );
+      const bill = billRes.rows[0];
+      if (!bill) {
+        throw new PaymentsServiceError("BILL_NOT_FOUND", "Bill not found.", 404);
+      }
+
+      const existingKeyRes = await client.query<PaymentAttemptRow>(
+        `SELECT * FROM payment_attempts WHERE bill_id = $1 AND idempotency_key = $2 LIMIT 1`,
+        [bill.id, cleanKey]
+      );
+      if (existingKeyRes.rows[0]) {
+        const attemptsMap = await this.billingService.loadAttemptsForBills(client, [bill.id]);
+        return {
+          bill: mapBill(bill, attemptsMap.get(bill.id) ?? [], bill.gst_rate_bps ?? 500),
+          attempt: mapPaymentAttempt(existingKeyRes.rows[0]),
+        };
+      }
+
+      if (bill.status === "paid") {
+        throw new PaymentsServiceError("BILL_ALREADY_PAID", "Bill is already paid.", 409);
+      }
+      if (bill.total_paise <= 0) {
+        throw new PaymentsServiceError("BILL_EMPTY", "Cannot pay an empty bill.", 400);
+      }
+
+      const activeOnlineRes = await client.query<{ id: string }>(
+        `SELECT id FROM payment_attempts
+         WHERE bill_id = $1 AND method <> 'cash' AND status IN ('pending', 'succeeded')
+         LIMIT 1`,
+        [bill.id]
+      );
+      if (activeOnlineRes.rows[0]) {
+        throw new PaymentsServiceError(
+          "PAYMENT_PENDING",
+          "An online payment attempt is pending or already succeeded on this bill.",
+          409
+        );
+      }
+
+      const existingCashRes = await client.query<PaymentAttemptRow>(
+        `SELECT * FROM payment_attempts
+         WHERE bill_id = $1 AND method = 'cash' AND status = 'pending'
+         ORDER BY created_at DESC LIMIT 1`,
+        [bill.id]
+      );
+
+      let attemptRow = existingCashRes.rows[0];
+      if (!attemptRow) {
+        const insertRes = await client.query<PaymentAttemptRow>(
+          `INSERT INTO payment_attempts (
+             restaurant_id, bill_id, method, amount_paise, status,
+             provider, provider_payment_id, idempotency_key
+           )
+           VALUES ($1, $2, 'cash', $3, 'pending', 'cash_register', NULL, $4)
+           RETURNING *`,
+          [params.restaurantId, bill.id, bill.total_paise, cleanKey]
+        );
+        attemptRow = insertRes.rows[0]!;
+      }
+
+      const updatedBillRes = await client.query<BillRow>(
+        `UPDATE bills
+         SET bill_requested_at = COALESCE(bill_requested_at, now()),
+             updated_at = now()
+         WHERE id = $1
+         RETURNING *`,
+        [bill.id]
+      );
+      const updatedBill = updatedBillRes.rows[0]!;
+      updatedBill.table_id = bill.table_id;
+      updatedBill.table_number = bill.table_number;
+
+      const existingReq = await client.query<{ id: string }>(
+        `SELECT id FROM service_requests
+         WHERE table_session_id = $1
+           AND request_type = 'cash_collection'
+           AND status IN ('open', 'escalated')
+         LIMIT 1`,
+        [params.tableSessionId]
+      );
+      if (existingReq.rows.length === 0) {
+        await client.query(
+          `INSERT INTO service_requests (restaurant_id, table_session_id, request_type, escalate_at)
+           VALUES ($1, $2, 'cash_collection', now() + interval '5 minutes')`,
+          [params.restaurantId, params.tableSessionId]
+        );
+      }
+
+      const attemptsMap = await this.billingService.loadAttemptsForBills(client, [bill.id]);
+      return {
+        bill: mapBill(updatedBill, attemptsMap.get(bill.id) ?? [], bill.gst_rate_bps ?? 500),
+        attempt: mapPaymentAttempt(attemptRow),
+      };
+    });
+
+    if (this.events.onBillUpdated) {
+      await this.events.onBillUpdated({
+        restaurantId: params.restaurantId,
+        tableSessionId: params.tableSessionId,
+        billId: intentRes.bill.id,
+      });
+    }
+    return intentRes;
+  }
+
+  async markCashCollected(params: {
+    restaurantId: string;
+    staffId: string;
+    billId: string;
+  }): Promise<{ bill: BillDto }> {
+    const collectedRes = await withTenantTransaction(this.pool, params.restaurantId, async (client) => {
+      const billRes = await client.query<BillRow>(
+        `SELECT b.*, ts.table_id, t.table_number, ol.gst_rate_bps
+         FROM bills b
+         JOIN table_sessions ts ON ts.restaurant_id = b.restaurant_id AND ts.id = b.table_session_id
+         JOIN tables t ON t.restaurant_id = ts.restaurant_id AND t.id = ts.table_id
+         JOIN outlets ol ON ol.restaurant_id = t.restaurant_id AND ol.id = t.outlet_id
+         WHERE b.id = $1
+         FOR UPDATE OF b`,
+        [params.billId]
+      );
+      const bill = billRes.rows[0];
+      if (!bill) {
+        throw new PaymentsServiceError("BILL_NOT_FOUND", "Bill not found.", 404);
+      }
+      if (bill.status === "paid") {
+        throw new PaymentsServiceError("BILL_ALREADY_PAID", "Bill is already paid.", 409);
+      }
+      if (bill.total_paise <= 0) {
+        throw new PaymentsServiceError("BILL_EMPTY", "Cannot collect cash for an empty bill.", 400);
+      }
+
+      const activeOnlineRes = await client.query<{ id: string }>(
+        `SELECT id FROM payment_attempts
+         WHERE bill_id = $1 AND method <> 'cash' AND status IN ('pending', 'succeeded')
+         LIMIT 1`,
+        [bill.id]
+      );
+      if (activeOnlineRes.rows[0]) {
+        throw new PaymentsServiceError(
+          "PAYMENT_PENDING",
+          "An online payment attempt is pending or already succeeded on this bill.",
+          409
+        );
+      }
+
+      // Ensure a pending cash attempt exists so cancel rules block cancellation once cash is collected
+      const existingCashRes = await client.query<{ id: string }>(
+        `SELECT id FROM payment_attempts
+         WHERE bill_id = $1 AND method = 'cash' AND status = 'pending'
+         LIMIT 1`,
+        [bill.id]
+      );
+      if (existingCashRes.rows.length === 0) {
+        await client.query(
+          `INSERT INTO payment_attempts (
+             restaurant_id, bill_id, method, amount_paise, status,
+             provider, provider_payment_id, idempotency_key
+           )
+           VALUES ($1, $2, 'cash', $3, 'pending', 'cash_register', NULL, $4)`,
+          [params.restaurantId, bill.id, bill.total_paise, `cash_collect_${bill.id}`]
+        );
+      }
+
+      let resultBill = bill;
+      if (!bill.cash_collected_at) {
+        const updatedRes = await client.query<BillRow>(
+          `UPDATE bills
+           SET cash_collected_at = now(),
+               cash_collected_by = $2,
+               bill_requested_at = COALESCE(bill_requested_at, now()),
+               updated_at = now()
+           WHERE id = $1
+           RETURNING *`,
+          [bill.id, params.staffId]
+        );
+        resultBill = updatedRes.rows[0]!;
+        resultBill.table_id = bill.table_id;
+        resultBill.table_number = bill.table_number;
+      }
+
+      await client.query(
+        `UPDATE service_requests
+         SET status = 'resolved', resolved_at = now()
+         WHERE table_session_id = $1
+           AND request_type = 'cash_collection'
+           AND status IN ('open', 'escalated')`,
+        [bill.table_session_id]
+      );
+
+      const attemptsMap = await this.billingService.loadAttemptsForBills(client, [bill.id]);
+      return {
+        bill: mapBill(resultBill, attemptsMap.get(bill.id) ?? [], bill.gst_rate_bps ?? 500),
+      };
+    });
+
+    if (this.events.onBillUpdated) {
+      await this.events.onBillUpdated({
+        restaurantId: params.restaurantId,
+        tableSessionId: collectedRes.bill.tableSessionId,
+        billId: collectedRes.bill.id,
+      });
+    }
+    return collectedRes;
+  }
+
   async verifyCashPayment(params: {
     restaurantId: string;
     adminStaffId: string;
@@ -201,7 +441,11 @@ export class PaymentsService {
 
       const pendingOnlineRes = await client.query<{ id: string }>(
         `SELECT id FROM payment_attempts
-         WHERE bill_id = $1 AND status IN ('pending', 'succeeded')
+         WHERE bill_id = $1
+           AND (
+             (method <> 'cash' AND status IN ('pending', 'succeeded'))
+             OR (method = 'cash' AND status = 'succeeded')
+           )
          LIMIT 1`,
         [bill.id]
       );
@@ -213,22 +457,53 @@ export class PaymentsService {
         );
       }
 
-      const insertRes = await client.query<PaymentAttemptRow>(
-        `INSERT INTO payment_attempts (
-           restaurant_id, bill_id, method, amount_paise, status,
-           provider, provider_payment_id, idempotency_key
-         )
-         VALUES ($1, $2, 'cash', $3, 'succeeded', 'cash_register', NULL, $4)
-         RETURNING *`,
-        [params.restaurantId, bill.id, bill.total_paise, cleanKey]
+      if (!bill.cash_collected_at) {
+        throw new PaymentsServiceError(
+          "CASH_NOT_COLLECTED",
+          "Cash must be marked collected before admin verification.",
+          409
+        );
+      }
+
+      const existingPendingCashRes = await client.query<PaymentAttemptRow>(
+        `SELECT * FROM payment_attempts
+         WHERE bill_id = $1 AND method = 'cash' AND status = 'pending'
+         ORDER BY created_at DESC LIMIT 1
+         FOR UPDATE`,
+        [bill.id]
       );
+
+      let attemptRow: PaymentAttemptRow;
+      if (existingPendingCashRes.rows[0]) {
+        const updateAttemptRes = await client.query<PaymentAttemptRow>(
+          `UPDATE payment_attempts
+           SET status = 'succeeded',
+               idempotency_key = $2,
+               updated_at = now()
+           WHERE id = $1
+           RETURNING *`,
+          [existingPendingCashRes.rows[0].id, cleanKey]
+        );
+        attemptRow = updateAttemptRes.rows[0]!;
+      } else {
+        const insertRes = await client.query<PaymentAttemptRow>(
+          `INSERT INTO payment_attempts (
+             restaurant_id, bill_id, method, amount_paise, status,
+             provider, provider_payment_id, idempotency_key
+           )
+           VALUES ($1, $2, 'cash', $3, 'succeeded', 'cash_register', NULL, $4)
+           RETURNING *`,
+          [params.restaurantId, bill.id, bill.total_paise, cleanKey]
+        );
+        attemptRow = insertRes.rows[0]!;
+      }
 
       const paidBill = await this.finalizePaidBill(client, bill, "cash", params.adminStaffId);
       const attemptsMap = await this.billingService.loadAttemptsForBills(client, [bill.id]);
       return {
         newlyPaid: true,
         bill: mapBill(paidBill, attemptsMap.get(bill.id) ?? [], 500),
-        attempt: mapPaymentAttempt(insertRes.rows[0]!),
+        attempt: mapPaymentAttempt(attemptRow),
       };
     });
 

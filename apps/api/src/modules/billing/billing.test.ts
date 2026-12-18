@@ -28,6 +28,9 @@ interface BillMem {
   status: "open" | "paid";
   paid_method: "cash" | "upi" | "card" | null;
   paid_at: Date | null;
+  bill_requested_at: Date | null;
+  cash_collected_at: Date | null;
+  cash_collected_by: string | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -76,10 +79,44 @@ function createBillingMemoryPool() {
 
   const client = {
     query: async (sql: string, params?: unknown[]) => {
-      if (sql.includes("FROM table_sessions ts") && sql.includes("FOR UPDATE OF ts")) {
+      if (sql.includes("FROM table_sessions ts") && sql.includes("WHERE ts.id = $1")) {
         const sid = String(params?.[0] ?? "");
         const s = sessions.get(sid);
         return { rows: s ? [s] : [] };
+      }
+
+      if (sql.includes("FROM bills b") && sql.includes("WHERE b.table_session_id = $1")) {
+        const sid = String(params?.[0] ?? "");
+        const b = [...bills.values()].find((x) => x.table_session_id === sid);
+        if (!b) return { rows: [] };
+        const s = sessions.get(b.table_session_id);
+        return {
+          rows: [
+            {
+              ...b,
+              table_id: s?.table_id,
+              table_number: s?.table_number,
+              gst_rate_bps: s?.gst_rate_bps ?? 500,
+            },
+          ],
+        };
+      }
+
+      if (sql.includes("FROM bills b") && sql.includes("WHERE b.id = $1")) {
+        const id = String(params?.[0] ?? "");
+        const b = bills.get(id);
+        if (!b) return { rows: [] };
+        const s = sessions.get(b.table_session_id);
+        return {
+          rows: [
+            {
+              ...b,
+              table_id: s?.table_id,
+              table_number: s?.table_number,
+              gst_rate_bps: s?.gst_rate_bps ?? 500,
+            },
+          ],
+        };
       }
 
       if (sql.includes("SELECT * FROM bills WHERE table_session_id = $1")) {
@@ -133,6 +170,9 @@ function createBillingMemoryPool() {
           status: "open",
           paid_method: null,
           paid_at: null,
+          bill_requested_at: null,
+          cash_collected_at: null,
+          cash_collected_by: null,
           created_at: new Date(),
           updated_at: new Date(),
         };
@@ -155,17 +195,34 @@ function createBillingMemoryPool() {
         return { rows: a ? [a] : [] };
       }
 
-      if (sql.includes("SELECT id, status FROM payment_attempts") || sql.includes("SELECT id FROM payment_attempts")) {
+      if (sql.includes("SELECT * FROM payment_attempts") && sql.includes("method = 'cash' AND status = 'pending'")) {
         const billId = String(params?.[0] ?? "");
         const a = [...attempts.values()].find(
-          (x) => x.bill_id === billId && (x.status === "pending" || x.status === "succeeded")
+          (x) => x.bill_id === billId && x.method === "cash" && x.status === "pending"
         );
+        return { rows: a ? [a] : [] };
+      }
+
+      if (sql.includes("SELECT id, status FROM payment_attempts") || sql.includes("SELECT id FROM payment_attempts")) {
+        const billId = String(params?.[0] ?? "");
+        const excludeCash = sql.includes("method <> 'cash'");
+        const a = [...attempts.values()].find((x) => {
+          if (x.bill_id !== billId) return false;
+          if (excludeCash) {
+            return (
+              (x.method !== "cash" && (x.status === "pending" || x.status === "succeeded")) ||
+              (x.method === "cash" && x.status === "succeeded")
+            );
+          }
+          return x.status === "pending" || x.status === "succeeded";
+        });
         return { rows: a ? [{ id: a.id, status: a.status }] : [] };
       }
 
       if (sql.includes("INSERT INTO payment_attempts")) {
-        const isCash = sql.includes("'cash', 'succeeded'");
-        if (isCash) {
+        const isCashSucceeded = sql.includes("'cash'") && sql.includes("'succeeded'");
+        const isCashPending = sql.includes("'cash'") && sql.includes("'pending'");
+        if (isCashSucceeded || isCashPending) {
           const [restaurant_id, bill_id, amount_paise, idempotency_key] = params as [
             string,
             string,
@@ -179,7 +236,7 @@ function createBillingMemoryPool() {
             bill_id,
             method: "cash",
             amount_paise,
-            status: "succeeded",
+            status: isCashPending ? "pending" : "succeeded",
             provider: "cash_register",
             provider_payment_id: null,
             idempotency_key,
@@ -227,12 +284,39 @@ function createBillingMemoryPool() {
         return { rows: a ? [a] : [] };
       }
 
-      if (sql.includes("UPDATE payment_attempts SET status = 'succeeded'")) {
+      if (sql.includes("UPDATE payment_attempts") && sql.includes("status = 'succeeded'")) {
         const id = String(params?.[0] ?? "");
         const a = attempts.get(id)!;
         a.status = "succeeded";
+        if (params && params[1]) {
+          a.idempotency_key = String(params[1]);
+        }
         a.updated_at = new Date();
         return { rows: [a] };
+      }
+
+      if (sql.includes("FROM service_requests") || sql.includes("INTO service_requests") || sql.includes("UPDATE service_requests")) {
+        return { rows: [] };
+      }
+
+      if (sql.includes("UPDATE bills") && sql.includes("SET bill_requested_at =")) {
+        const whereId = sql.includes("WHERE id = $1");
+        const b = whereId
+          ? bills.get(String(params?.[0] ?? ""))!
+          : [...bills.values()].find((x) => x.table_session_id === String(params?.[0] ?? ""))!;
+        if (!b.bill_requested_at) b.bill_requested_at = new Date();
+        b.updated_at = new Date();
+        return { rows: [b] };
+      }
+
+      if (sql.includes("UPDATE bills") && sql.includes("SET cash_collected_at =")) {
+        const [billId, staffId] = params as [string, string];
+        const b = bills.get(billId)!;
+        b.cash_collected_at = new Date();
+        b.cash_collected_by = staffId;
+        if (!b.bill_requested_at) b.bill_requested_at = new Date();
+        b.updated_at = new Date();
+        return { rows: [b] };
       }
 
       if (sql.includes("UPDATE payment_attempts") && sql.includes("SET status = $2")) {
@@ -482,8 +566,39 @@ test("BillingService & PaymentsService enforce full-bill payments, pending locks
   assert.equal(sessions.get(SESSION_1)!.status, "closed");
   assert.equal(tables.get(TABLE_1)!.status, "Needs cleaning");
 
-  // 6. Cash verification on SESSION_2
+  // 6. Cash verification on SESSION_2: request bill -> choose cash -> cannot verify before collected -> collect -> verify
   const bill2 = await billingService.recalculateAndGetBill(REST_ID, SESSION_2);
+  await assert.rejects(
+    () =>
+      paymentsService.verifyCashPayment({
+        restaurantId: REST_ID,
+        adminStaffId: ADMIN_ID,
+        billId: bill2.id,
+        idempotencyKey: "k-cash-premature",
+      }),
+    (err: unknown) => err instanceof PaymentsServiceError && err.code === "CASH_NOT_COLLECTED"
+  );
+
+  const requested2 = await billingService.requestBill(REST_ID, SESSION_2);
+  assert.ok(requested2.billRequestedAt);
+
+  const intent2 = await paymentsService.createCashIntent({
+    restaurantId: REST_ID,
+    tableSessionId: SESSION_2,
+    idempotencyKey: "k-cash-intent-2",
+  });
+  assert.equal(intent2.bill.hasPendingCashAttempt, true);
+  assert.equal(intent2.attempt.method, "cash");
+  assert.equal(intent2.attempt.status, "pending");
+
+  const collected2 = await paymentsService.markCashCollected({
+    restaurantId: REST_ID,
+    staffId: ADMIN_ID,
+    billId: bill2.id,
+  });
+  assert.ok(collected2.bill.cashCollectedAt);
+  assert.equal(collected2.bill.cashCollectedBy, ADMIN_ID);
+
   const cashRes = await paymentsService.verifyCashPayment({
     restaurantId: REST_ID,
     adminStaffId: ADMIN_ID,
@@ -548,6 +663,27 @@ test("Billing HTTP routes enforce admin-only report & cash verification", async 
       headers: { Cookie: `${STAFF_SESSION_COOKIE_NAME}=tok` },
     });
     assert.equal(waiterReport.status, 403);
+
+    const bill1 = await new BillingService(mockPool as never).recalculateAndGetBill(REST_ID, SESSION_1);
+    const waiterVerify = await fetch(`${baseUrl}/api/admin/billing/${bill1.id}/pay-cash`, {
+      method: "POST",
+      headers: {
+        Cookie: `${STAFF_SESSION_COOKIE_NAME}=tok`,
+        "Content-Type": "application/json",
+        "X-Requested-With": "fetch",
+      },
+      body: JSON.stringify({ idempotencyKey: "waiter-forbidden" }),
+    });
+    assert.equal(waiterVerify.status, 403);
+
+    const waiterCollect = await fetch(`${baseUrl}/api/payments/${bill1.id}/cash-collected`, {
+      method: "POST",
+      headers: {
+        Cookie: `${STAFF_SESSION_COOKIE_NAME}=tok`,
+        "X-Requested-With": "fetch",
+      },
+    });
+    assert.equal(waiterCollect.status, 200);
 
     role = "admin";
     const adminReport = await fetch(`${baseUrl}/api/admin/reports/daily`, {

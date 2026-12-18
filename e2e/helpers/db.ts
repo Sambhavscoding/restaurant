@@ -319,6 +319,9 @@ export interface DbBillRow {
   totalPaise: number;
   gstRateBps: number;
   paidMethod: string | null;
+  billRequestedAt: string | null;
+  cashCollectedAt: string | null;
+  cashCollectedBy: string | null;
 }
 
 export async function getDbBillForSession(tableSessionId: string): Promise<DbBillRow | null> {
@@ -331,9 +334,13 @@ export async function getDbBillForSession(tableSessionId: string): Promise<DbBil
       total_paise: number;
       gst_rate_bps: number;
       paid_method: string | null;
+      bill_requested_at: Date | null;
+      cash_collected_at: Date | null;
+      cash_collected_by: string | null;
     }>(
       `SELECT b.id, b.status, b.subtotal_paise, b.tax_paise, b.total_paise,
-              o.gst_rate_bps, b.paid_method
+              o.gst_rate_bps, b.paid_method, b.bill_requested_at,
+              b.cash_collected_at, b.cash_collected_by
        FROM bills b
        JOIN table_sessions ts ON ts.id = b.table_session_id
        JOIN tables t ON t.id = ts.table_id
@@ -353,6 +360,9 @@ export async function getDbBillForSession(tableSessionId: string): Promise<DbBil
       totalPaise: Number(r.total_paise),
       gstRateBps: Number(r.gst_rate_bps),
       paidMethod: r.paid_method,
+      billRequestedAt: r.bill_requested_at ? new Date(r.bill_requested_at).toISOString() : null,
+      cashCollectedAt: r.cash_collected_at ? new Date(r.cash_collected_at).toISOString() : null,
+      cashCollectedBy: r.cash_collected_by,
     };
   });
 }

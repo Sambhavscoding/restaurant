@@ -24,6 +24,7 @@ export function createBillingRouter(
   const guestAuth = requireGuestAuth(pool);
   const staffAuth = requireStaffAuth(pool);
   const adminOnly = requireRole("admin");
+  const waiterOrAdmin = requireRole("waiter", "admin");
 
   router.get(
     API_PATHS.BILLING_GUEST,
@@ -35,6 +36,36 @@ export function createBillingRouter(
           req.guestSession!.tableSessionId
         );
         res.json({ bill });
+      } catch (err) {
+        handleBillingError(err, res, next);
+      }
+    }
+  );
+
+  router.post(
+    API_PATHS.BILLING_REQUEST,
+    guestAuth,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const bill = await billingService.requestBill(
+          req.guestSession!.restaurantId,
+          req.guestSession!.tableSessionId
+        );
+        res.json({ bill });
+      } catch (err) {
+        handleBillingError(err, res, next);
+      }
+    }
+  );
+
+  router.get(
+    API_PATHS.BILLING_WAITER,
+    staffAuth,
+    waiterOrAdmin,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const bills = await billingService.listAdminBills(req.staffSession!.restaurantId);
+        res.json({ bills });
       } catch (err) {
         handleBillingError(err, res, next);
       }

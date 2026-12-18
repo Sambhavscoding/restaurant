@@ -35,6 +35,9 @@ export interface BillRow {
   status: "open" | "paid";
   paid_method: PaymentMethod | null;
   paid_at: Date | null;
+  bill_requested_at?: Date | null;
+  cash_collected_at?: Date | null;
+  cash_collected_by?: string | null;
   loyalty_offer_outcome?: "offered" | "accepted" | "declined" | null;
   created_at: Date;
   updated_at: Date;
@@ -91,18 +94,37 @@ export function mapBill(
     status: row.status,
     paidMethod: row.paid_method,
     paidAt: row.paid_at ? new Date(row.paid_at).toISOString() : null,
+    billRequestedAt: row.bill_requested_at
+      ? new Date(row.bill_requested_at).toISOString()
+      : null,
+    cashCollectedAt: row.cash_collected_at
+      ? new Date(row.cash_collected_at).toISOString()
+      : null,
+    cashCollectedBy: row.cash_collected_by ?? null,
     ...(row.loyalty_offer_outcome !== undefined
       ? { loyaltyOfferOutcome: row.loyalty_offer_outcome }
       : {}),
     hasPendingOnlineAttempt: attempts.some((a) => a.status === "pending" && a.method !== "cash"),
+    hasPendingCashAttempt: attempts.some((a) => a.status === "pending" && a.method === "cash"),
     attempts,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
   };
 }
 
+export interface BillingEventListener {
+  onBillUpdated?: (event: {
+    restaurantId: string;
+    tableSessionId: string;
+    billId: string;
+  }) => void | Promise<void>;
+}
+
 export class BillingService {
-  constructor(private readonly pool: Pick<Pool, "connect" | "query">) {}
+  constructor(
+    private readonly pool: Pick<Pool, "connect" | "query">,
+    private readonly events: BillingEventListener = {}
+  ) {}
 
   async loadAttemptsForBills(
     client: QueryableClient,
@@ -200,6 +222,79 @@ export class BillingService {
       billRow.table_number = sess.table_number;
       return mapBill(billRow, attempts, sess.gst_rate_bps);
     });
+  }
+
+  async requestBill(restaurantId: string, tableSessionId: string): Promise<BillDto> {
+    const current = await this.recalculateAndGetBill(restaurantId, tableSessionId);
+    if (current.totalPaise <= 0) {
+      throw new BillingServiceError(
+        "EMPTY_BILL",
+        "No accepted orders to bill yet.",
+        409
+      );
+    }
+
+    const updatedBill = await withTenantTransaction(this.pool, restaurantId, async (client) => {
+      const sessRes = await client.query<{
+        table_id: string;
+        table_number: string;
+        gst_rate_bps: number;
+      }>(
+        `SELECT ts.table_id, t.table_number, o.gst_rate_bps
+         FROM table_sessions ts
+         JOIN tables t ON t.restaurant_id = ts.restaurant_id AND t.id = ts.table_id
+         JOIN outlets o ON o.restaurant_id = t.restaurant_id AND o.id = t.outlet_id
+         WHERE ts.id = $1`,
+        [tableSessionId]
+      );
+      const sess = sessRes.rows[0];
+      if (!sess) {
+        throw new BillingServiceError("SESSION_NOT_FOUND", "Table session not found.", 404);
+      }
+
+      const billRes = await client.query<BillRow>(
+        `UPDATE bills
+         SET bill_requested_at = COALESCE(bill_requested_at, now()),
+             updated_at = now()
+         WHERE table_session_id = $1
+         RETURNING *`,
+        [tableSessionId]
+      );
+      const billRow = billRes.rows[0];
+      if (!billRow) {
+        throw new BillingServiceError("BILL_NOT_FOUND", "Bill not found.", 404);
+      }
+
+      const existingReq = await client.query<{ id: string }>(
+        `SELECT id FROM service_requests
+         WHERE table_session_id = $1
+           AND request_type = 'call_waiter'
+           AND status IN ('open', 'escalated')
+         LIMIT 1`,
+        [tableSessionId]
+      );
+      if (existingReq.rows.length === 0) {
+        await client.query(
+          `INSERT INTO service_requests (restaurant_id, table_session_id, request_type, escalate_at)
+           VALUES ($1, $2, 'call_waiter', now() + interval '5 minutes')`,
+          [restaurantId, tableSessionId]
+        );
+      }
+
+      billRow.table_id = sess.table_id;
+      billRow.table_number = sess.table_number;
+      const attemptsMap = await this.loadAttemptsForBills(client, [billRow.id]);
+      return mapBill(billRow, attemptsMap.get(billRow.id) ?? [], sess.gst_rate_bps);
+    });
+
+    if (this.events.onBillUpdated) {
+      await this.events.onBillUpdated({
+        restaurantId,
+        tableSessionId,
+        billId: updatedBill.id,
+      });
+    }
+    return updatedBill;
   }
 
   async listAdminBills(restaurantId: string): Promise<BillDto[]> {

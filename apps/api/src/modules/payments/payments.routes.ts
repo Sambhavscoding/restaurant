@@ -72,6 +72,45 @@ export function createPaymentsRouter(
   const guestAuth = requireGuestAuth(pool);
   const staffAuth = requireStaffAuth(pool);
   const adminOnly = requireRole("admin");
+  const waiterOrAdmin = requireRole("waiter", "admin");
+
+  // Guest controller chooses Cash to pay the bill
+  router.post(
+    API_PATHS.PAYMENTS_CASH_INTENT,
+    guestAuth,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const body = (req.body ?? {}) as { idempotencyKey?: string };
+        const result = await paymentsService.createCashIntent({
+          restaurantId: req.guestSession!.restaurantId,
+          tableSessionId: req.guestSession!.tableSessionId,
+          idempotencyKey: String(body.idempotencyKey ?? ""),
+        });
+        res.status(201).json(result);
+      } catch (err) {
+        handlePaymentsError(err, res, next);
+      }
+    }
+  );
+
+  // Waiter or Admin marks cash collected
+  router.post(
+    `${API_PATHS.PAYMENTS_CASH_COLLECTED}/:billId/cash-collected`,
+    staffAuth,
+    waiterOrAdmin,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const result = await paymentsService.markCashCollected({
+          restaurantId: req.staffSession!.restaurantId,
+          staffId: req.staffSession!.staffId,
+          billId: String(req.params.billId ?? ""),
+        });
+        res.json(result);
+      } catch (err) {
+        handlePaymentsError(err, res, next);
+      }
+    }
+  );
 
   // Guest controller or Admin can initiate an online (UPI/Card) payment attempt
   router.post(
