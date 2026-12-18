@@ -272,3 +272,20 @@ export async function getDbKitchenTicketsForOrder(
     }));
   });
 }
+
+export async function getDbAllergyDeclarationsForOrder(
+  orderId: string
+): Promise<Array<{ id: string; detailsText: string }>> {
+  return queryE2eDb(async (client) => {
+    const res = await client.query<{ id: string; details_text: string }>(
+      `SELECT id, details_text
+       FROM allergy_declarations
+       WHERE order_id = $1`,
+      [orderId]
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      detailsText: r.details_text,
+    }));
+  });
+}
