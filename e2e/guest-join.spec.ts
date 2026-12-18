@@ -34,13 +34,13 @@ test.describe("Guest QR Join & Single Controller", () => {
       await expect(page1.getByRole("heading", { name: E2E_FIXTURE.restaurantName })).toBeVisible();
 
       // Wrong 4-digit code is refused
-      await page1.getByPlaceholder("e.g. 4829").fill("9999");
+      await page1.getByPlaceholder("4829").fill("9999");
       await page1.getByPlaceholder("+91 98765 43210").fill("+91 98765 43210");
       await page1.getByRole("button", { name: "Join & Control Table" }).click();
-      await expect(page1.locator(".badge-warn")).toBeVisible();
+      await expect(page1.locator(".alert-error")).toBeVisible();
 
       // Correct 4-digit code joins as table controller
-      await page1.getByPlaceholder("e.g. 4829").fill(E2E_FIXTURE.tables.t1.joinCode);
+      await page1.getByPlaceholder("4829").fill(E2E_FIXTURE.tables.t1.joinCode);
       await page1.getByRole("button", { name: "Join & Control Table" }).click();
       await expect(
         page1.getByText(`Controller for Table ${E2E_FIXTURE.tables.t1.tableNumber}`)
