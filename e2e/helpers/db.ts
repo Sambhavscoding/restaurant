@@ -169,3 +169,106 @@ export async function getDbOrderCountForSession(tableSessionId: string): Promise
     return Number(res.rows[0]?.cnt ?? 0);
   });
 }
+
+export interface DbOrderItemRow {
+  id: string;
+  menuItemId: string;
+  itemNameSnapshot: string;
+  unitPricePaise: number;
+  quantity: number;
+  notes: string | null;
+}
+
+export interface DbOrderRow {
+  id: string;
+  status: string;
+  allergyHold: boolean;
+  subtotalPaise: number;
+  taxPaise: number;
+  totalPaise: number;
+  items: DbOrderItemRow[];
+}
+
+export async function getDbOrdersForSession(tableSessionId: string): Promise<DbOrderRow[]> {
+  return queryE2eDb(async (client) => {
+    const ordersRes = await client.query<{
+      id: string;
+      status: string;
+      allergy_hold: boolean;
+      subtotal_paise: number;
+      tax_paise: number;
+      total_paise: number;
+    }>(
+      `SELECT id, status, allergy_hold, subtotal_paise, tax_paise, total_paise
+       FROM orders
+       WHERE table_session_id = $1
+       ORDER BY created_at ASC`,
+      [tableSessionId]
+    );
+
+    const out: DbOrderRow[] = [];
+    for (const o of ordersRes.rows) {
+      const itemsRes = await client.query<{
+        id: string;
+        menu_item_id: string;
+        item_name_snapshot: string;
+        unit_price_paise: number;
+        quantity: number;
+        notes: string | null;
+      }>(
+        `SELECT id, menu_item_id, item_name_snapshot, unit_price_paise, quantity, notes
+         FROM order_items
+         WHERE order_id = $1
+         ORDER BY id ASC`,
+        [o.id]
+      );
+      out.push({
+        id: o.id,
+        status: o.status,
+        allergyHold: Boolean(o.allergy_hold),
+        subtotalPaise: Number(o.subtotal_paise),
+        taxPaise: Number(o.tax_paise),
+        totalPaise: Number(o.total_paise),
+        items: itemsRes.rows.map((i) => ({
+          id: i.id,
+          menuItemId: i.menu_item_id,
+          itemNameSnapshot: i.item_name_snapshot,
+          unitPricePaise: Number(i.unit_price_paise),
+          quantity: Number(i.quantity),
+          notes: i.notes,
+        })),
+      });
+    }
+    return out;
+  });
+}
+
+export async function getDbKitchenTicketsForOrder(
+  orderId: string
+): Promise<Array<{ id: string; orderId: string; state: string }>> {
+  return queryE2eDb(async (client) => {
+    const res = await client.query<{ id: string; status: string }>(
+      `SELECT id, status
+       FROM orders
+       WHERE id = $1
+         AND (
+           status IN ('Accepted', 'Preparing', 'Ready')
+           OR (status = 'Cancelled' AND cancel_acknowledged_at IS NULL)
+         )
+       ORDER BY created_at ASC`,
+      [orderId]
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      orderId: r.id,
+      state:
+        r.status === "Accepted"
+          ? "queued"
+          : r.status === "Preparing"
+            ? "preparing"
+            : r.status === "Ready"
+              ? "ready"
+              : "cancelled",
+    }));
+  });
+}
