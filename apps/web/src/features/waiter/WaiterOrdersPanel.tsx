@@ -4,15 +4,31 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   API_PATHS,
+  type MenuCategoryDto,
+  type PublicMenuItemDto,
+  type PublicMenuResponse,
   type ServiceRequestDto,
   type WaiterOrderDto,
 } from "@restaurant/shared";
+import { AllergenStatusBadge } from "@/components/AllergenStatusBadge";
 import { ConnectionStatusBanner } from "@/components/ConnectionStatusBanner";
 import { useRealtime } from "@/lib/realtime/useRealtime";
+import {
+  clampAddItemQuantity,
+  groupAndFilterMenuItems,
+  MAX_WAITER_ADD_QUANTITY,
+} from "./waiter-menu-picker";
 
 export function WaiterOrdersPanel() {
   const [orders, setOrders] = useState<WaiterOrderDto[]>([]);
   const [requests, setRequests] = useState<ServiceRequestDto[]>([]);
+  const [menuCategories, setMenuCategories] = useState<MenuCategoryDto[]>([]);
+  const [menuItems, setMenuItems] = useState<PublicMenuItemDto[]>([]);
+  const [menuLoading, setMenuLoading] = useState(false);
+  const [openPickerOrderId, setOpenPickerOrderId] = useState<string | null>(null);
+  const [pickerSearch, setPickerSearch] = useState("");
+  const [pickerQtyByItem, setPickerQtyByItem] = useState<Record<string, number>>({});
+  const [addingKey, setAddingKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -67,6 +83,64 @@ export function WaiterOrdersPanel() {
     document.addEventListener("visibilitychange", handleVisibilityChange);
     return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
   }, [loadData]);
+
+  const loadMenuForRestaurant = useCallback(async (restaurantId: string) => {
+    setMenuLoading(true);
+    try {
+      const res = await fetch(
+        `${API_PATHS.MENU_PUBLIC}?restaurantId=${encodeURIComponent(restaurantId)}`,
+        { credentials: "include", cache: "no-store" }
+      );
+      const data = (await res.json()) as PublicMenuResponse;
+      if (res.ok) {
+        setMenuCategories(data.categories);
+        setMenuItems(data.items);
+      }
+    } finally {
+      setMenuLoading(false);
+    }
+  }, []);
+
+  async function toggleOrderPicker(order: WaiterOrderDto) {
+    if (openPickerOrderId === order.id) {
+      setOpenPickerOrderId(null);
+      return;
+    }
+    setOpenPickerOrderId(order.id);
+    setPickerSearch("");
+    if (menuItems.length === 0) {
+      await loadMenuForRestaurant(order.restaurantId);
+    }
+  }
+
+  async function handleAddNewOrderItem(orderId: string, item: PublicMenuItemDto) {
+    const qty = clampAddItemQuantity(pickerQtyByItem[item.id] ?? 1);
+    const key = `${orderId}:${item.id}`;
+    setAddingKey(key);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(`${API_PATHS.ORDERS_GUEST}/${orderId}/items`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        credentials: "include",
+        body: JSON.stringify({ menuItemId: item.id, quantity: qty }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data?.error?.message ?? "Failed to add item to order");
+        return;
+      }
+      setNotice(`Added ${qty}x ${item.nameEn} to order.`);
+      setOpenPickerOrderId(null);
+      await loadData(true);
+    } finally {
+      setAddingKey(null);
+    }
+  }
 
   async function updateOrderItemQty(orderId: string, itemId: string, nextQty: number) {
     setError(null);
@@ -235,7 +309,29 @@ export function WaiterOrdersPanel() {
                       <span className="pill pill-danger">Allergy Hold</span>
                     )}
                   </div>
-                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+                    {(order.status === "Sent" ||
+                      order.status === "Allergy check pending" ||
+                      order.status === "Accepted") ? (
+                      <button
+                        type="button"
+                        data-testid={`waiter-add-item-toggle-${order.id}`}
+                        className="btn btn-sm"
+                        onClick={() => void toggleOrderPicker(order)}
+                      >
+                        {openPickerOrderId === order.id ? "Close Menu" : "+ Add Item"}
+                      </button>
+                    ) : (
+                      <span
+                        className="meta"
+                        data-testid={`waiter-edits-locked-${order.id}`}
+                        style={{ fontSize: "12px" }}
+                      >
+                        {order.status === "Cancelled"
+                          ? "Edits locked — order cancelled."
+                          : "Edits locked — preparation started."}
+                      </span>
+                    )}
                     {order.status === "Sent" && (
                       <button
                         type="button"
@@ -343,6 +439,109 @@ export function WaiterOrdersPanel() {
                     );
                   })}
                 </div>
+
+                {openPickerOrderId === order.id && (
+                  <div
+                    data-testid={`waiter-add-picker-${order.id}`}
+                    style={{
+                      borderTop: "1px solid var(--border)",
+                      paddingTop: "12px",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "10px",
+                    }}
+                  >
+                    <input
+                      type="text"
+                      className="input"
+                      data-testid={`waiter-add-search-${order.id}`}
+                      value={pickerSearch}
+                      onChange={(e) => setPickerSearch(e.target.value)}
+                      placeholder="Search available dishes..."
+                      style={{ fontSize: "13px", padding: "7px 12px" }}
+                    />
+                    {menuLoading ? (
+                      <p className="meta" style={{ fontSize: "13px" }}>Loading menu...</p>
+                    ) : (
+                      (() => {
+                        const groups = groupAndFilterMenuItems(menuCategories, menuItems, pickerSearch);
+                        if (groups.length === 0) {
+                          return <p className="meta" style={{ fontSize: "13px" }}>No matching available dishes.</p>;
+                        }
+                        return groups.map(({ category, items }) => (
+                          <div key={category.id} style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                            <strong style={{ fontSize: "12px", color: "var(--muted)", textTransform: "uppercase" }}>
+                              {category.nameEn}
+                            </strong>
+                            {items.map((menuItem) => {
+                              const qty = clampAddItemQuantity(pickerQtyByItem[menuItem.id] ?? 1);
+                              const busy = addingKey === `${order.id}:${menuItem.id}`;
+                              return (
+                                <div
+                                  key={menuItem.id}
+                                  data-testid={`waiter-picker-item-${order.id}-${menuItem.id}`}
+                                  style={{
+                                    background: "var(--bg)",
+                                    border: "1px solid var(--border)",
+                                    borderRadius: "8px",
+                                    padding: "8px 10px",
+                                    display: "flex",
+                                    justifyContent: "space-between",
+                                    alignItems: "center",
+                                    gap: "8px",
+                                    flexWrap: "wrap",
+                                  }}
+                                >
+                                  <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                                    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                      <strong style={{ fontSize: "13px" }}>{menuItem.nameEn}</strong>
+                                      <span className="mono" style={{ fontSize: "13px" }}>
+                                        ₹{(menuItem.pricePaise / 100).toFixed(0)}
+                                      </span>
+                                    </div>
+                                    <div>
+                                      <AllergenStatusBadge
+                                        allergenVerified={menuItem.allergenVerified}
+                                        verifiedAllergenTags={menuItem.verifiedAllergenTags}
+                                      />
+                                    </div>
+                                  </div>
+                                  <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={MAX_WAITER_ADD_QUANTITY}
+                                      className="input mono"
+                                      data-testid={`waiter-add-qty-${order.id}-${menuItem.id}`}
+                                      aria-label={`Quantity for ${menuItem.nameEn}`}
+                                      value={qty}
+                                      onChange={(e) =>
+                                        setPickerQtyByItem((prev) => ({
+                                          ...prev,
+                                          [menuItem.id]: clampAddItemQuantity(Number(e.target.value)),
+                                        }))
+                                      }
+                                      style={{ width: "60px", padding: "4px 6px", fontSize: "13px", textAlign: "center" }}
+                                    />
+                                    <button
+                                      type="button"
+                                      className="btn btn-primary btn-sm"
+                                      data-testid={`waiter-add-submit-${order.id}-${menuItem.id}`}
+                                      disabled={busy}
+                                      onClick={() => void handleAddNewOrderItem(order.id, menuItem)}
+                                    >
+                                      {busy ? "Adding..." : "Add"}
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ));
+                      })()
+                    )}
+                  </div>
+                )}
               </article>
             ))}
           </div>
