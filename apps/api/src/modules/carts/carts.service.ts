@@ -76,6 +76,8 @@ interface CartItemJoinedRow {
   quantity: number;
   notes: string;
   dietary_tag: DietaryTag;
+  allergen_verified: boolean;
+  verified_allergen_tags: string[];
 }
 
 interface ProposalRow {
@@ -179,7 +181,9 @@ export class CartsService {
 
     const itemsRes = await client.query<CartItemJoinedRow>(
       `SELECT ci.id, ci.menu_item_id, m.name_en, m.name_hi, m.name_bn,
-              m.price_paise, ci.quantity, ci.notes, m.dietary_tag
+              m.price_paise, ci.quantity, ci.notes, m.dietary_tag,
+              m.allergen_verified,
+              CASE WHEN m.allergen_verified THEN COALESCE(m.allergen_tags, '{}'::text[]) ELSE '{}'::text[] END AS verified_allergen_tags
        FROM shared_cart_items ci
        JOIN menu_items m
          ON m.restaurant_id = ci.restaurant_id AND m.id = ci.menu_item_id
@@ -198,6 +202,8 @@ export class CartsService {
       quantity: r.quantity,
       notes: r.notes,
       dietaryTag: r.dietary_tag,
+      allergenVerified: Boolean(r.allergen_verified),
+      verifiedAllergenTags: r.allergen_verified ? (r.verified_allergen_tags ?? []) : [],
     }));
 
     const subtotalPaise = items.reduce(

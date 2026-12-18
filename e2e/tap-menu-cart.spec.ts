@@ -13,14 +13,6 @@ function formatRupees2(paise: number): string {
   return `₹${(paise / 100).toFixed(2)}`;
 }
 
-function cartItemRow(page: import("@playwright/test").Page, itemName: string) {
-  return page
-    .locator("div")
-    .filter({ has: page.locator("strong", { hasText: itemName }) })
-    .filter({ has: page.getByRole("button", { name: "+", exact: true }) })
-    .last();
-}
-
 test.describe("Tap Menu & Cart", () => {
   test.beforeEach(async () => {
     await resetAndSeedE2eDatabase();
@@ -53,9 +45,11 @@ test.describe("Tap Menu & Cart", () => {
       expect(soldOutItems.length).toBeGreaterThan(0);
 
       for (const item of availableItems) {
-        const card = page1.locator("article", { hasText: item.nameEn });
+        const card = page1.getByTestId(`menu-item-${item.id}`);
         await expect(card).toBeVisible();
-        await expect(card.getByText(`₹${(item.pricePaise / 100).toFixed(0)}`, { exact: true })).toBeVisible();
+        await expect(
+          card.getByText(`₹${(item.pricePaise / 100).toFixed(0)}`, { exact: true })
+        ).toBeVisible();
       }
 
       // 2. Sold-out item (Mutton Rezala) is hidden and not addable
@@ -68,25 +62,83 @@ test.describe("Tap Menu & Cart", () => {
       expect(soldOutAddRes.status()).toBe(409);
 
       // 3. Veg / Non-Veg markers
-      const alooCard = page1.locator("article", { hasText: "Aloo Biryani" });
+      const alooItem = availableItems.find((i) => i.nameEn === "Aloo Biryani")!;
+      const muttonFullItem = availableItems.find((i) => i.nameEn === "Mutton Biryani (Full)")!;
+      const muttonHalfItem = availableItems.find((i) => i.nameEn === "Mutton Biryani (Half)")!;
+      const muttonKasha2Item = availableItems.find((i) => i.nameEn === "Mutton Kasha (2Pc.)")!;
+
+      const alooCard = page1.getByTestId(`menu-item-${alooItem.id}`);
       await expect(alooCard.locator(".pill-green", { hasText: "veg" })).toBeVisible();
-      const muttonFullCard = page1.locator("article", { hasText: "Mutton Biryani (Full)" });
+      const muttonFullCard = page1.getByTestId(`menu-item-${muttonFullItem.id}`);
       await expect(muttonFullCard.locator(".pill-danger", { hasText: "Non-Veg" })).toBeVisible();
 
-      // 4. Unverified-allergen items: current UI shows nothing (no "allergen info not confirmed" text)
-      expect(dbMenu.every((m) => !m.allergenVerified)).toBe(true);
-      await expect(page1.getByText(/allergen info not confirmed/i)).toHaveCount(0);
+      // 4. Allergen status badges & unverified-tag hiding
+      // 4a. Unverified dish (has "dairy" in DB, allergen_verified=false)
+      expect(muttonFullItem.allergenVerified).toBe(false);
+      expect(muttonFullItem.allergenTags).toEqual(["dairy"]);
+      const unverifiedBadge = muttonFullCard.getByTestId("allergen-status-badge");
+      await expect(unverifiedBadge).toHaveText("Allergen info not confirmed - ask staff");
+      await expect(unverifiedBadge).toHaveAttribute(
+        "aria-label",
+        "Allergen status: Allergen info not confirmed - ask staff"
+      );
+      await expect(muttonFullCard.getByText(/dairy/i)).toHaveCount(0);
+
+      // Verify API never leaks unverified allergen tags
+      const publicMenuRes = await diner1.request.get(
+        `${API_PATHS.MENU_PUBLIC}?restaurantId=${encodeURIComponent(E2E_FIXTURE.restaurantId)}`
+      );
+      expect(publicMenuRes.ok()).toBe(true);
+      const publicMenuJson = await publicMenuRes.json();
+      const publicMuttonFull = publicMenuJson.items.find(
+        (i: { id: string }) => i.id === muttonFullItem.id
+      );
+      expect(publicMuttonFull.allergenVerified).toBe(false);
+      expect(publicMuttonFull.verifiedAllergenTags).toEqual([]);
+
+      // 4b. Verified dish with no tags (Aloo Biryani)
+      expect(alooItem.allergenVerified).toBe(true);
+      expect(alooItem.allergenTags).toEqual([]);
+      const verifiedNoneBadge = alooCard.getByTestId("allergen-status-badge");
+      await expect(verifiedNoneBadge).toHaveText("No listed allergens");
+      await expect(verifiedNoneBadge).toHaveAttribute(
+        "aria-label",
+        "Allergen status: No listed allergens"
+      );
+
+      // 4c. Verified dish with tags (Mutton Kasha 2Pc.)
+      expect(muttonKasha2Item.allergenVerified).toBe(true);
+      expect(muttonKasha2Item.allergenTags).toEqual(["mustard"]);
+      const kashaCard = page1.getByTestId(`menu-item-${muttonKasha2Item.id}`);
+      const verifiedTagsBadge = kashaCard.getByTestId("allergen-status-badge");
+      await expect(verifiedTagsBadge).toHaveText("Contains: mustard");
+      await expect(verifiedTagsBadge).toHaveAttribute(
+        "aria-label",
+        "Allergen status: Contains: mustard"
+      );
 
       // 5. Add Mutton Biryani (Full) twice and Aloo Biryani once
-      await muttonFullCard.getByRole("button", { name: "+ Add" }).click();
+      await page1.getByTestId(`menu-add-${muttonFullItem.id}`).click();
       await expect(page1.getByRole("link", { name: "Cart (1)" })).toBeVisible();
-      await muttonFullCard.getByRole("button", { name: "+ Add" }).click();
+      await page1.getByTestId(`menu-add-${muttonFullItem.id}`).click();
       await expect(page1.getByRole("link", { name: "Cart (2)" })).toBeVisible();
-      await alooCard.getByRole("button", { name: "+ Add" }).click();
+      await page1.getByTestId(`menu-add-${alooItem.id}`).click();
       await expect(page1.getByRole("link", { name: "Cart (3)" })).toBeVisible();
 
       await page1.getByRole("link", { name: "Cart (3)" }).click();
       await expect(page1).toHaveURL(/\/table\/cart/);
+
+      // Cart items also show allergen status badges and never expose unverified tags
+      const muttonCartRow = page1.getByTestId(`cart-item-${muttonFullItem.id}`);
+      await expect(muttonCartRow.getByTestId("allergen-status-badge")).toHaveText(
+        "Allergen info not confirmed - ask staff"
+      );
+      await expect(muttonCartRow.getByText(/dairy/i)).toHaveCount(0);
+
+      const alooRow = page1.getByTestId(`cart-item-${alooItem.id}`);
+      await expect(alooRow.getByTestId("allergen-status-badge")).toHaveText(
+        "No listed allergens"
+      );
 
       // 6. Cart totals and GST match DB in paise
       let dbCart = await getDbOpenCartState(
@@ -104,9 +156,8 @@ test.describe("Tap Menu & Cart", () => {
       await expect(page1.getByText(formatRupees2(dbCart.estimatedTotalPaise))).toBeVisible();
 
       // 7. Change and remove quantities
-      const alooRow = cartItemRow(page1, "Aloo Biryani");
-      await alooRow.getByRole("button", { name: "+" }).click();
-      await expect(alooRow.locator("strong.mono", { hasText: "2" })).toBeVisible();
+      await page1.getByTestId(`cart-inc-${alooItem.id}`).click();
+      await expect(page1.getByTestId(`cart-qty-${alooItem.id}`)).toHaveText("2");
 
       dbCart = await getDbOpenCartState(
         E2E_FIXTURE.restaurantId,
@@ -119,10 +170,10 @@ test.describe("Tap Menu & Cart", () => {
       await expect(page1.getByText(formatRupees2(dbCart.estimatedTotalPaise))).toBeVisible();
 
       // Remove Aloo Biryani by decrementing twice to 0
-      await alooRow.getByRole("button", { name: "-" }).click();
-      await expect(alooRow.locator("strong.mono", { hasText: "1" })).toBeVisible();
-      await alooRow.getByRole("button", { name: "-" }).click();
-      await expect(page1.getByText("Aloo Biryani")).toHaveCount(0);
+      await page1.getByTestId(`cart-dec-${alooItem.id}`).click();
+      await expect(page1.getByTestId(`cart-qty-${alooItem.id}`)).toHaveText("1");
+      await page1.getByTestId(`cart-dec-${alooItem.id}`).click();
+      await expect(page1.getByTestId(`cart-item-${alooItem.id}`)).toHaveCount(0);
 
       dbCart = await getDbOpenCartState(
         E2E_FIXTURE.restaurantId,
@@ -133,9 +184,9 @@ test.describe("Tap Menu & Cart", () => {
       expect(dbCart.items[0].quantity).toBe(2);
 
       // 8. Enforce row limit (> 20 on one row)
-      const muttonFullItemId = dbCart.items[0].id;
+      const muttonFullCartItemId = dbCart.items[0].id;
       const setTo20Res = await diner1.request.patch(
-        `${API_PATHS.CART_ITEMS}/${muttonFullItemId}`,
+        `${API_PATHS.CART_ITEMS}/${muttonFullCartItemId}`,
         {
           headers: { "X-Requested-With": "fetch" },
           data: { quantity: 20, expectedVersion: dbCart.version },
@@ -144,11 +195,10 @@ test.describe("Tap Menu & Cart", () => {
       expect(setTo20Res.ok()).toBe(true);
       await page1.reload();
 
-      const muttonFullRow = cartItemRow(page1, "Mutton Biryani (Full)");
-      await expect(muttonFullRow.locator("strong.mono", { hasText: "20" })).toBeVisible();
+      await expect(page1.getByTestId(`cart-qty-${muttonFullItem.id}`)).toHaveText("20");
 
       await guard1.allowingStatuses([400], async () => {
-        await muttonFullRow.getByRole("button", { name: "+" }).click();
+        await page1.getByTestId(`cart-inc-${muttonFullItem.id}`).click();
         await expect(page1.locator(".alert-error")).toContainText("20");
       });
 
@@ -159,12 +209,9 @@ test.describe("Tap Menu & Cart", () => {
       expect(dbCart.items[0].quantity).toBe(20);
 
       // Enforce cart total limit (> 50 total items in cart)
-      const muttonHalf = availableItems.find((i) => i.nameEn === "Mutton Biryani (Half)")!;
-      const muttonKasha2 = availableItems.find((i) => i.nameEn === "Mutton Kasha (2Pc.)")!;
-
       const addHalfRes = await diner1.request.post(API_PATHS.CART_ITEMS, {
         headers: { "X-Requested-With": "fetch" },
-        data: { menuItemId: muttonHalf.id, quantity: 20, expectedVersion: dbCart.version },
+        data: { menuItemId: muttonHalfItem.id, quantity: 20, expectedVersion: dbCart.version },
       });
       expect(addHalfRes.ok()).toBe(true);
       const afterHalf = await addHalfRes.json();
@@ -172,7 +219,7 @@ test.describe("Tap Menu & Cart", () => {
       const addKashaRes = await diner1.request.post(API_PATHS.CART_ITEMS, {
         headers: { "X-Requested-With": "fetch" },
         data: {
-          menuItemId: muttonKasha2.id,
+          menuItemId: muttonKasha2Item.id,
           quantity: 10,
           expectedVersion: afterHalf.cart.version,
         },
@@ -190,11 +237,10 @@ test.describe("Tap Menu & Cart", () => {
       await expect(page1.getByText(formatRupees2(dbCart.estimatedTaxPaise))).toBeVisible();
       await expect(page1.getByText(formatRupees2(dbCart.estimatedTotalPaise))).toBeVisible();
 
-      const kashaRow = cartItemRow(page1, "Mutton Kasha (2Pc.)");
-      await expect(kashaRow.locator("strong.mono", { hasText: "10" })).toBeVisible();
+      await expect(page1.getByTestId(`cart-qty-${muttonKasha2Item.id}`)).toHaveText("10");
 
       await guard1.allowingStatuses([400], async () => {
-        await kashaRow.getByRole("button", { name: "+" }).click();
+        await page1.getByTestId(`cart-inc-${muttonKasha2Item.id}`).click();
         await expect(page1.locator(".alert-error")).toContainText("50");
       });
 
@@ -220,12 +266,16 @@ test.describe("Tap Menu & Cart", () => {
 
       const unauthAdd = await diner2.request.post(API_PATHS.CART_ITEMS, {
         headers: { "X-Requested-With": "fetch" },
-        data: { menuItemId: muttonHalf.id, quantity: 1, expectedVersion: dbCartAfterLimit.version },
+        data: {
+          menuItemId: muttonHalfItem.id,
+          quantity: 1,
+          expectedVersion: dbCartAfterLimit.version,
+        },
       });
       expect(unauthAdd.status()).toBe(401);
 
       const unauthPatch = await diner2.request.patch(
-        `${API_PATHS.CART_ITEMS}/${muttonFullItemId}`,
+        `${API_PATHS.CART_ITEMS}/${muttonFullCartItemId}`,
         {
           headers: { "X-Requested-With": "fetch" },
           data: { quantity: 1, expectedVersion: dbCartAfterLimit.version },
