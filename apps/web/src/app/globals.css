@@ -817,3 +817,114 @@ code,
 .pill-updating {
   animation: pulseGlow 0.9s ease-in-out infinite;
 }
+
+
+/* Printable Table QR Cards */
+.qr-print-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 16px;
+}
+
+.qr-print-card {
+  background: #ffffff;
+  color: #111111;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.qr-print-restaurant {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #333333;
+}
+
+.qr-print-table {
+  font-size: 22px;
+  font-weight: 700;
+  color: #000000;
+  margin: 0;
+}
+
+.qr-print-image {
+  width: 192px;
+  height: 192px;
+  display: block;
+  background: #ffffff;
+}
+
+.qr-print-hint {
+  font-size: 13px;
+  color: #222222;
+  margin: 0;
+}
+
+.qr-print-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+  width: 100%;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .admin-sidebar,
+  .admin-topbar,
+  .no-print,
+  .print-hidden {
+    display: none !important;
+  }
+
+  .admin-layout,
+  .admin-content,
+  .admin-main {
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .qr-print-grid {
+    display: grid !important;
+    grid-template-columns: repeat(2, 1fr) !important;
+    gap: 8mm !important;
+  }
+
+  .qr-print-card {
+    background: #ffffff !important;
+    color: #000000 !important;
+    border: 1px dashed #666666 !important;
+    border-radius: 0 !important;
+    padding: 8mm !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+    box-shadow: none !important;
+  }
+
+  .qr-print-image {
+    width: 48mm !important;
+    height: 48mm !important;
+  }
+}
