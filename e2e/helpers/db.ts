@@ -366,3 +366,41 @@ export async function getDbBillForSession(tableSessionId: string): Promise<DbBil
     };
   });
 }
+
+export interface DbPaymentAttemptRow {
+  id: string;
+  method: string;
+  amountPaise: number;
+  status: string;
+  provider: string;
+  providerPaymentId: string | null;
+}
+
+export async function getDbPaymentAttemptsForBill(
+  billId: string
+): Promise<DbPaymentAttemptRow[]> {
+  return queryE2eDb(async (client) => {
+    const res = await client.query<{
+      id: string;
+      method: string;
+      amount_paise: number;
+      status: string;
+      provider: string;
+      provider_payment_id: string | null;
+    }>(
+      `SELECT id, method, amount_paise, status, provider, provider_payment_id
+       FROM payment_attempts
+       WHERE bill_id = $1
+       ORDER BY created_at ASC, id ASC`,
+      [billId]
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      method: r.method,
+      amountPaise: Number(r.amount_paise),
+      status: r.status,
+      provider: r.provider,
+      providerPaymentId: r.provider_payment_id,
+    }));
+  });
+}
