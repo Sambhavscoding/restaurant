@@ -131,6 +131,12 @@ test.describe("Loyalty Enrollment, Same-Day Rule, OTP Rate Limits & Redemption",
       await loyaltyPage.getByLabel("Primary Phone Number").fill(phone);
       await loyaltyPage.getByLabel("Email Address (for one-time code)").fill(email);
 
+      // Marketing consent checkbox is UNTICKED by default and optional
+      await expect(loyaltyPage.getByTestId("loyalty-marketing-consent-checkbox")).not.toBeChecked();
+      await expect(loyaltyPage.getByTestId("loyalty-marketing-consent-help")).toContainText(
+        "Offers are sent only if you tick this, and you can opt out any time."
+      );
+
       await loyaltyPage.getByRole("button", { name: "Send Email Verification Code" }).click();
       await expect(loyaltyPage.locator(".alert-success")).toContainText("Verification code sent");
 
@@ -191,6 +197,58 @@ test.describe("Loyalty Enrollment, Same-Day Rule, OTP Rate Limits & Redemption",
       await loyaltyPage.getByRole("button", { name: "Verify Code" }).click();
       await expect(loyaltyPage.locator(".alert-success")).toContainText("Loyalty card created!");
       await expect(loyaltyPage.getByText("2 Stamps", { exact: true })).toBeVisible();
+      await expect(loyaltyPage.getByTestId("loyalty-marketing-status")).toHaveText("Opted out");
+
+      // Enrolling unticked leaves marketing_consents empty (no active consent)
+      const consentAfterEnroll = await queryE2eDb(async (client) => {
+        const res = await client.query<{ opted_in: boolean }>(
+          `SELECT opted_in FROM marketing_consents`
+        );
+        return res.rows;
+      });
+      expect(consentAfterEnroll).toHaveLength(0);
+
+      // Tick marketing consent from the unlocked card page -> records consent with timestamp, wording version, source
+      await loyaltyPage.getByTestId("loyalty-card-marketing-checkbox").check();
+      await loyaltyPage.getByTestId("loyalty-marketing-save-btn").click();
+      await expect(loyaltyPage.getByTestId("loyalty-marketing-status")).toHaveText("Opted in");
+
+      const consentAfterOptIn = await queryE2eDb(async (client) => {
+        const res = await client.query<{
+          opted_in: boolean;
+          notice_version: string;
+          source: string;
+          withdrawn_at: Date | null;
+        }>(
+          `SELECT opted_in, notice_version, source, withdrawn_at
+           FROM marketing_consents
+           ORDER BY created_at DESC LIMIT 1`
+        );
+        return res.rows[0];
+      });
+      expect(consentAfterOptIn!.opted_in).toBe(true);
+      expect(consentAfterOptIn!.notice_version).toBe("v1:loyalty_offers_and_updates");
+      expect(consentAfterOptIn!.source).toBe("loyalty_card");
+      expect(consentAfterOptIn!.withdrawn_at).toBeNull();
+
+      // Untick marketing consent -> records withdrawal
+      await loyaltyPage.getByTestId("loyalty-card-marketing-checkbox").uncheck();
+      await loyaltyPage.getByTestId("loyalty-marketing-save-btn").click();
+      await expect(loyaltyPage.getByTestId("loyalty-marketing-status")).toHaveText("Opted out");
+
+      const consentAfterOptOut = await queryE2eDb(async (client) => {
+        const res = await client.query<{
+          opted_in: boolean;
+          withdrawn_at: Date | null;
+        }>(
+          `SELECT opted_in, withdrawn_at
+           FROM marketing_consents
+           ORDER BY created_at DESC LIMIT 1`
+        );
+        return res.rows[0];
+      });
+      expect(consentAfterOptOut!.opted_in).toBe(false);
+      expect(consentAfterOptOut!.withdrawn_at).not.toBeNull();
 
       // Nothing in loyalty depends on a Google review
       expect(await loyaltyPage.locator("body").innerText()).not.toMatch(/google\s+review/i);

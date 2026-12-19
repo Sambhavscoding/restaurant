@@ -10,6 +10,8 @@ export function LoyaltyCardPanel() {
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [otpSent, setOtpSent] = useState(false);
+  const [marketingConsentChecked, setMarketingConsentChecked] = useState(false);
+  const [cardMarketingOptedIn, setCardMarketingOptedIn] = useState(false);
   const [card, setCard] = useState<LoyaltyCardDto | null>(null);
   const [billIdForRedeem, setBillIdForRedeem] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -23,7 +25,9 @@ export function LoyaltyCardPanel() {
       });
       if (res.ok) {
         const data = await res.json();
-        setCard((data.card ?? null) as LoyaltyCardDto | null);
+        const loaded = (data.card ?? null) as LoyaltyCardDto | null;
+        setCard(loaded);
+        setCardMarketingOptedIn(Boolean(loaded?.marketingConsent?.optedIn));
       }
     } catch {
       // not verified yet
@@ -75,6 +79,7 @@ export function LoyaltyCardPanel() {
         phone,
         code,
         purpose: mode,
+        marketingConsent: marketingConsentChecked,
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -82,10 +87,40 @@ export function LoyaltyCardPanel() {
       setError(data?.error?.message ?? "Invalid verification code.");
       return;
     }
-    setCard(data.card as LoyaltyCardDto);
+    const verifiedCard = data.card as LoyaltyCardDto;
+    setCard(verifiedCard);
+    setCardMarketingOptedIn(Boolean(verifiedCard.marketingConsent?.optedIn));
     setOtpSent(false);
     setCode("");
     setNotice(mode === "enroll" ? "Loyalty card created!" : "Card unlocked.");
+  }
+
+  async function handleSaveMarketingConsent(nextOptedIn: boolean) {
+    if (!card) return;
+    setError(null);
+    setNotice(null);
+    const res = await fetch(API_PATHS.LOYALTY_MARKETING_CONSENT, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "fetch",
+      },
+      credentials: "include",
+      body: JSON.stringify({ optedIn: nextOptedIn }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setError(data?.error?.message ?? "Could not update marketing preferences.");
+      return;
+    }
+    const updatedCard = data.card as LoyaltyCardDto;
+    setCard(updatedCard);
+    setCardMarketingOptedIn(Boolean(updatedCard.marketingConsent?.optedIn));
+    setNotice(
+      updatedCard.marketingConsent?.optedIn
+        ? "Marketing offers preference saved (opted in)."
+        : "You have opted out of marketing offers."
+    );
   }
 
   async function handleRedeem(rewardTier: RewardTier) {
@@ -175,6 +210,34 @@ export function LoyaltyCardPanel() {
             />
           </label>
 
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: "6px",
+              padding: "10px 12px",
+              background: "var(--bg)",
+              border: "1px solid var(--border)",
+              borderRadius: "8px",
+            }}
+          >
+            <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "13px", cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                data-testid="loyalty-marketing-consent-checkbox"
+                checked={marketingConsentChecked}
+                onChange={(e) => setMarketingConsentChecked(e.target.checked)}
+                style={{ marginTop: "3px" }}
+              />
+              <span>
+                Send me offers and updates from {restaurantSlug.trim() || "this restaurant"} (optional)
+              </span>
+            </label>
+            <p className="meta" style={{ fontSize: "12px", margin: 0 }} data-testid="loyalty-marketing-consent-help">
+              We use your contact details for your loyalty card. Offers are sent only if you tick this, and you can opt out any time.
+            </p>
+          </div>
+
           <button type="button" className="btn btn-primary btn-lg btn-full" onClick={() => void handleRequestOtp()}>
             Send Email Verification Code
           </button>
@@ -245,6 +308,51 @@ export function LoyaltyCardPanel() {
 
           <div className="alert alert-amber" style={{ fontSize: "12px" }}>
             {card.configNotice}
+          </div>
+
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: "8px",
+              padding: "12px",
+              background: "var(--bg)",
+              border: "1px solid var(--border)",
+              borderRadius: "8px",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              <strong style={{ fontSize: "13px" }}>Marketing Offers Preference</strong>
+              <span
+                className={`pill ${card.marketingConsent?.optedIn ? "pill-green" : "pill-neutral"}`}
+                data-testid="loyalty-marketing-status"
+              >
+                {card.marketingConsent?.optedIn ? "Opted in" : "Opted out"}
+              </span>
+            </div>
+            <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "13px", cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                data-testid="loyalty-card-marketing-checkbox"
+                checked={cardMarketingOptedIn}
+                onChange={(e) => setCardMarketingOptedIn(e.target.checked)}
+                style={{ marginTop: "3px" }}
+              />
+              <span>
+                Send me offers and updates from {card.restaurantName ?? (restaurantSlug.trim() || "this restaurant")} (optional)
+              </span>
+            </label>
+            <p className="meta" style={{ fontSize: "12px", margin: 0 }}>
+              We use your contact details for your loyalty card. Offers are sent only if you tick this, and you can opt out any time.
+            </p>
+            <button
+              type="button"
+              className="btn btn-sm"
+              data-testid="loyalty-marketing-save-btn"
+              onClick={() => void handleSaveMarketingConsent(cardMarketingOptedIn)}
+            >
+              Save Preference
+            </button>
           </div>
 
           <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>

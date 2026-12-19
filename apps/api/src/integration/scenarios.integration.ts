@@ -1278,6 +1278,45 @@ test(
             );
             assert.equal(mismatchRes.rows[0]!.cnt, 0);
           });
+
+          // Marketing consent opt-in, guard helper, and withdrawal in real Postgres
+          const { hasActiveMarketingConsent } = await import(
+            "../modules/loyalty/loyalty.service.js"
+          );
+          assert.equal(
+            await withTenantTransaction(apiPool, RESTAURANT_ID, (c) =>
+              hasActiveMarketingConsent(c, RESTAURANT_ID, enrolledCard.primaryDinerId)
+            ),
+            false
+          );
+          const optedInCard = await loyService.updateMarketingConsent({
+            restaurantId: RESTAURANT_ID,
+            loyaltyCardId: enrolledCard.id,
+            optedIn: true,
+            source: "loyalty_card",
+          });
+          assert.equal(optedInCard.marketingConsent?.optedIn, true);
+          assert.equal(
+            await withTenantTransaction(apiPool, RESTAURANT_ID, (c) =>
+              hasActiveMarketingConsent(c, RESTAURANT_ID, enrolledCard.primaryDinerId)
+            ),
+            true
+          );
+
+          const optedOutCard = await loyService.updateMarketingConsent({
+            restaurantId: RESTAURANT_ID,
+            loyaltyCardId: enrolledCard.id,
+            optedIn: false,
+            source: "loyalty_card",
+          });
+          assert.equal(optedOutCard.marketingConsent?.optedIn, false);
+          assert.ok(optedOutCard.marketingConsent?.withdrawnAt);
+          assert.equal(
+            await withTenantTransaction(apiPool, RESTAURANT_ID, (c) =>
+              hasActiveMarketingConsent(c, RESTAURANT_ID, enrolledCard.primaryDinerId)
+            ),
+            false
+          );
         }
       );
     } finally {
