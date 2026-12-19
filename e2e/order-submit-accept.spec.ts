@@ -110,7 +110,7 @@ test.describe("Order Submit & Waiter Accept", () => {
         "Contains: mustard"
       );
       await waiterPage.getByTestId(`waiter-add-submit-${orderId}-${muttonKasha2.id}`).click();
-      await expect(waiterPage.getByText("1x Mutton Kasha (2Pc.)")).toBeVisible();
+      await expect(waiterPage.getByText("1x Mutton Kasha (2Pc.)", { exact: true })).toBeVisible();
 
       await waiterPage
         .getByRole("button", { name: "Increase Mutton Biryani (Full)" })
