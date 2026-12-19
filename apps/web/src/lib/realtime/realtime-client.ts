@@ -96,6 +96,7 @@ export class RealtimeClient {
   private snapshotInFlight = false;
 
   private onlineHandler: (() => void) | null = null;
+  private offlineHandler: (() => void) | null = null;
   private visibilityHandler: (() => void) | null = null;
 
   constructor(deps: RealtimeClientDeps) {
@@ -164,6 +165,24 @@ export class RealtimeClient {
     };
     window.addEventListener("online", this.onlineHandler);
 
+    this.offlineHandler = () => {
+      if (this.stopped || this.status === "revoked") return;
+      if (this.ws) {
+        this.ws.onopen = null;
+        this.ws.onmessage = null;
+        this.ws.onclose = null;
+        this.ws.onerror = null;
+        try {
+          this.ws.close(1000, "Browser offline");
+        } catch {
+          // ignore close errors
+        }
+        this.ws = null;
+      }
+      this.scheduleReconnect();
+    };
+    window.addEventListener("offline", this.offlineHandler);
+
     if (typeof document !== "undefined") {
       this.visibilityHandler = () => {
         if (this.stopped) return;
@@ -184,6 +203,10 @@ export class RealtimeClient {
     if (typeof window !== "undefined" && this.onlineHandler) {
       window.removeEventListener("online", this.onlineHandler);
       this.onlineHandler = null;
+    }
+    if (typeof window !== "undefined" && this.offlineHandler) {
+      window.removeEventListener("offline", this.offlineHandler);
+      this.offlineHandler = null;
     }
     if (typeof document !== "undefined" && this.visibilityHandler) {
       document.removeEventListener("visibilitychange", this.visibilityHandler);

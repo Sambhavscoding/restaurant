@@ -2,6 +2,7 @@ import { expect, type Page } from "@playwright/test";
 
 export interface PageErrorGuard {
   allowingStatuses: (statuses: number[], fn: () => Promise<void>) => Promise<void>;
+  allowingOffline: (fn: () => Promise<void>) => Promise<void>;
   assertNoUnexpectedErrors: () => void;
 }
 
@@ -12,6 +13,7 @@ export interface PageErrorGuard {
 export function attachPageErrorGuard(page: Page): PageErrorGuard {
   const unexpectedErrors: string[] = [];
   let allowedStatuses = new Set<number>();
+  let allowOffline = false;
 
   page.on("pageerror", (err) => {
     unexpectedErrors.push(`pageerror: ${err.message}`);
@@ -21,6 +23,7 @@ export function attachPageErrorGuard(page: Page): PageErrorGuard {
     const failure = req.failure()?.errorText ?? "unknown";
     // Ignore benign navigation cancellations
     if (failure === "net::ERR_ABORTED") return;
+    if (allowOffline && failure === "net::ERR_INTERNET_DISCONNECTED") return;
     unexpectedErrors.push(`requestfailed: ${req.method()} ${req.url()} (${failure})`);
   });
 
@@ -41,6 +44,9 @@ export function attachPageErrorGuard(page: Page): PageErrorGuard {
     ) {
       return;
     }
+    if (allowOffline && text.includes("net::ERR_INTERNET_DISCONNECTED")) {
+      return;
+    }
     unexpectedErrors.push(`console.error: ${text}`);
   });
 
@@ -52,6 +58,15 @@ export function attachPageErrorGuard(page: Page): PageErrorGuard {
         await fn();
       } finally {
         allowedStatuses = prev;
+      }
+    },
+    async allowingOffline(fn: () => Promise<void>): Promise<void> {
+      const prev = allowOffline;
+      allowOffline = true;
+      try {
+        await fn();
+      } finally {
+        allowOffline = prev;
       }
     },
     assertNoUnexpectedErrors(): void {
