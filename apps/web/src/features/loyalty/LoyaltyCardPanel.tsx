@@ -287,7 +287,13 @@ export function LoyaltyCardPanel() {
               <ul className="list" style={{ fontSize: "13px" }}>
                 {card.ledger.map((entry) => (
                   <li key={entry.id}>
-                    {entry.earnedDate}: +{entry.delta} stamp (Bill #{entry.billId.slice(0, 8)})
+                    {entry.earnedDate}: {entry.delta > 0 ? `+${entry.delta}` : entry.delta} stamp
+                    {Math.abs(entry.delta) === 1 ? "" : "s"}
+                    {entry.billId
+                      ? ` (Bill #${entry.billId.slice(0, 8)})`
+                      : entry.entryType === "enroll"
+                        ? " (Enrollment)"
+                        : ""}
                   </li>
                 ))}
               </ul>

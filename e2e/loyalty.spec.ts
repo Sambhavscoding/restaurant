@@ -190,21 +190,25 @@ test.describe("Loyalty Enrollment, Same-Day Rule, OTP Rate Limits & Redemption",
       await loyaltyPage.getByPlaceholder("6-digit OTP").fill(code2);
       await loyaltyPage.getByRole("button", { name: "Verify Code" }).click();
       await expect(loyaltyPage.locator(".alert-success")).toContainText("Loyalty card created!");
-      await expect(loyaltyPage.getByText("2 Stamps")).toBeVisible();
+      await expect(loyaltyPage.getByText("2 Stamps", { exact: true })).toBeVisible();
 
       // Nothing in loyalty depends on a Google review
       expect(await loyaltyPage.locator("body").innerText()).not.toMatch(/google\s+review/i);
 
       const dbCardAfterEnroll = await queryE2eDb(async (client) => {
-        const res = await client.query<{ id: string; stamp_count: number }>(
-          `SELECT id, stamp_count FROM loyalty_cards WHERE verified_email = lower($1)`,
+        const res = await client.query<{ id: string; stamp_count: number; ledger_sum: number }>(
+          `SELECT lc.id, lc.stamp_count,
+                  COALESCE((SELECT SUM(delta)::int FROM stamp_ledger_entries WHERE loyalty_card_id = lc.id), 0) AS ledger_sum
+           FROM loyalty_cards lc
+           WHERE lc.verified_email = lower($1)`,
           [email]
         );
         return res.rows[0];
       });
       expect(dbCardAfterEnroll!.stamp_count).toBe(2);
+      expect(dbCardAfterEnroll!.ledger_sum).toBe(2);
 
-      // 3. Pay bill2 (first paid bill after enrollment -> +1 stamp = 3), then bill3 the same day (no extra stamp, stays 3)
+      // 3. First paid bill the same day (bill2) gives NO extra stamp (enrollment used today's slot -> stays 2)
       const cleanRes = await waiter.request.post(
         `${API_PATHS.WAITER_TABLES}/${E2E_FIXTURE.tables.t1.id}/mark-clean`,
         { headers: { "X-Requested-With": "fetch" } }
@@ -233,16 +237,31 @@ test.describe("Loyalty Enrollment, Same-Day Rule, OTP Rate Limits & Redemption",
         keyPrefix: "loyalty-b2",
       });
 
-      const dbCardAfterB2 = await queryE2eDb(async (client) => {
-        const res = await client.query<{ stamp_count: number }>(
-          `SELECT stamp_count FROM loyalty_cards WHERE id = $1`,
+      const dbCardSameDay = await queryE2eDb(async (client) => {
+        const res = await client.query<{ stamp_count: number; ledger_sum: number }>(
+          `SELECT lc.stamp_count,
+                  COALESCE((SELECT SUM(delta)::int FROM stamp_ledger_entries WHERE loyalty_card_id = lc.id), 0) AS ledger_sum
+           FROM loyalty_cards lc WHERE lc.id = $1`,
           [dbCardAfterEnroll!.id]
         );
         return res.rows[0];
       });
-      expect(dbCardAfterB2!.stamp_count).toBe(3);
+      expect(dbCardSameDay!.stamp_count).toBe(2);
+      expect(dbCardSameDay!.ledger_sum).toBe(2);
 
-      // Third bill on the same day gives NO extra stamp (stays 3)
+      // Simulate a later day by moving the enrollment ledger date to yesterday -> bill3 adds +1 (2 -> 3)
+      const adminDbLaterDay = await createE2eAdminClient();
+      try {
+        await adminDbLaterDay.query(
+          `UPDATE stamp_ledger_entries
+           SET earned_date = CURRENT_DATE - 1
+           WHERE loyalty_card_id = $1 AND entry_type = 'enroll'`,
+          [dbCardAfterEnroll!.id]
+        );
+      } finally {
+        await adminDbLaterDay.end();
+      }
+
       const cleanRes2 = await waiter.request.post(
         `${API_PATHS.WAITER_TABLES}/${E2E_FIXTURE.tables.t1.id}/mark-clean`,
         { headers: { "X-Requested-With": "fetch" } }
@@ -271,14 +290,17 @@ test.describe("Loyalty Enrollment, Same-Day Rule, OTP Rate Limits & Redemption",
         keyPrefix: "loyalty-b3",
       });
 
-      const dbCardSameDay = await queryE2eDb(async (client) => {
-        const res = await client.query<{ stamp_count: number }>(
-          `SELECT stamp_count FROM loyalty_cards WHERE id = $1`,
+      const dbCardNextDay = await queryE2eDb(async (client) => {
+        const res = await client.query<{ stamp_count: number; ledger_sum: number }>(
+          `SELECT lc.stamp_count,
+                  COALESCE((SELECT SUM(delta)::int FROM stamp_ledger_entries WHERE loyalty_card_id = lc.id), 0) AS ledger_sum
+           FROM loyalty_cards lc WHERE lc.id = $1`,
           [dbCardAfterEnroll!.id]
         );
         return res.rows[0];
       });
-      expect(dbCardSameDay!.stamp_count).toBe(3);
+      expect(dbCardNextDay!.stamp_count).toBe(3);
+      expect(dbCardNextDay!.ledger_sum).toBe(3);
 
       // 4. Card lookup in a fresh context requires an OTP
       const unauthCardRes = await lookupCtx.request.get(API_PATHS.LOYALTY_CARD);
@@ -315,7 +337,7 @@ test.describe("Loyalty Enrollment, Same-Day Rule, OTP Rate Limits & Redemption",
       const lookupCode = await fetchCapturedOtp(baseURL!, email);
       await lookupPage.getByPlaceholder("6-digit OTP").fill(lookupCode);
       await lookupPage.getByRole("button", { name: "Verify Code" }).click();
-      await expect(lookupPage.getByText("3 Stamps")).toBeVisible();
+      await expect(lookupPage.getByText("3 Stamps", { exact: true })).toBeVisible();
 
       // 5. 5-stamp redemption refused below 5 stamps, succeeds at >= 5 and subtracts 5
       await expect(
@@ -327,9 +349,17 @@ test.describe("Loyalty Enrollment, Same-Day Rule, OTP Rate Limits & Redemption",
       });
       expect(earlyRedeem.status()).toBe(409);
 
-      // Set stamp_count = 6 in E2E DB and verify redemption subtracts 5 (6 -> 1)
+      // Set stamp_count = 6 with matching +3 opening_balance ledger entry, then verify redemption subtracts 5 (6 -> 1)
       const adminDb2 = await createE2eAdminClient();
       try {
+        await adminDb2.query(
+          `INSERT INTO stamp_ledger_entries (
+             restaurant_id, loyalty_card_id, primary_diner_id, bill_id, earned_date, delta, entry_type
+           )
+           SELECT restaurant_id, id, primary_diner_id, NULL, CURRENT_DATE - 2, 3, 'opening_balance'
+           FROM loyalty_cards WHERE id = $1`,
+          [dbCardAfterEnroll!.id]
+        );
         await adminDb2.query(`UPDATE loyalty_cards SET stamp_count = 6 WHERE id = $1`, [
           dbCardAfterEnroll!.id,
         ]);
@@ -338,15 +368,17 @@ test.describe("Loyalty Enrollment, Same-Day Rule, OTP Rate Limits & Redemption",
       }
 
       await lookupPage.reload();
-      await expect(lookupPage.getByText("6 Stamps")).toBeVisible();
+      await expect(lookupPage.getByText("6 Stamps", { exact: true })).toBeVisible();
       await lookupPage.getByPlaceholder("Bill ID for redemption").fill(bill2Id);
       await lookupPage.getByRole("button", { name: "Redeem 5-Stamp Reward" }).click();
       await expect(lookupPage.locator(".alert-success")).toContainText("Redeemed 5_stamp reward");
-      await expect(lookupPage.getByText("1 Stamps")).toBeVisible();
+      await expect(lookupPage.getByText("1 Stamps", { exact: true })).toBeVisible();
 
       const dbCardAfterRedeem = await queryE2eDb(async (client) => {
-        const cardRes = await client.query<{ stamp_count: number }>(
-          `SELECT stamp_count FROM loyalty_cards WHERE id = $1`,
+        const cardRes = await client.query<{ stamp_count: number; ledger_sum: number }>(
+          `SELECT lc.stamp_count,
+                  COALESCE((SELECT SUM(delta)::int FROM stamp_ledger_entries WHERE loyalty_card_id = lc.id), 0) AS ledger_sum
+           FROM loyalty_cards lc WHERE lc.id = $1`,
           [dbCardAfterEnroll!.id]
         );
         const redRes = await client.query<{ reward_tier: string }>(
@@ -355,10 +387,12 @@ test.describe("Loyalty Enrollment, Same-Day Rule, OTP Rate Limits & Redemption",
         );
         return {
           stampCount: cardRes.rows[0]!.stamp_count,
+          ledgerSum: cardRes.rows[0]!.ledger_sum,
           redemptions: redRes.rows,
         };
       });
       expect(dbCardAfterRedeem.stampCount).toBe(1);
+      expect(dbCardAfterRedeem.ledgerSum).toBe(1);
       expect(dbCardAfterRedeem.redemptions).toHaveLength(1);
       expect(dbCardAfterRedeem.redemptions[0].reward_tier).toBe("5_stamp");
 

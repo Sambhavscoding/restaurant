@@ -5,6 +5,7 @@ import type {
   RewardRedemptionDto,
   RewardTier,
   StampLedgerEntryDto,
+  StampLedgerEntryType,
 } from "@restaurant/shared";
 import type { EmailSender } from "../../auth/email-sender.js";
 import {
@@ -55,9 +56,10 @@ interface LoyaltyCardRow {
 
 interface LedgerRow {
   id: string;
-  bill_id: string;
+  bill_id: string | null;
   earned_date: Date | string;
   delta: number;
+  entry_type?: StampLedgerEntryType;
   created_at: Date;
 }
 
@@ -114,7 +116,7 @@ export class LoyaltyService {
   ): Promise<LoyaltyCardDto> {
     const [ledgerRes, redRes] = await Promise.all([
       client.query<LedgerRow>(
-        `SELECT id, bill_id, earned_date, delta, created_at
+        `SELECT id, bill_id, earned_date, delta, entry_type, created_at
          FROM stamp_ledger_entries
          WHERE loyalty_card_id = $1
          ORDER BY created_at DESC`,
@@ -137,6 +139,7 @@ export class LoyaltyService {
           ? r.earned_date.toISOString().slice(0, 10)
           : String(r.earned_date).slice(0, 10),
       delta: r.delta,
+      ...(r.entry_type ? { entryType: r.entry_type } : {}),
       createdAt: new Date(r.created_at).toISOString(),
     }));
 
@@ -441,12 +444,24 @@ export class LoyaltyService {
       );
 
       if (params.purpose === "enroll") {
-        await client.query(
+        const insertedCardRes = await client.query<{ id: string }>(
           `INSERT INTO loyalty_cards (restaurant_id, primary_diner_id, verified_email, stamp_count)
            VALUES ($1, $2, $3, 2)
-           ON CONFLICT (restaurant_id, primary_diner_id) DO NOTHING`,
+           ON CONFLICT (restaurant_id, primary_diner_id) DO NOTHING
+           RETURNING id`,
           [restaurant.id, diner.id, ch.email_normalized]
         );
+
+        if (insertedCardRes.rows[0]) {
+          await client.query(
+            `INSERT INTO stamp_ledger_entries (
+               restaurant_id, loyalty_card_id, primary_diner_id, bill_id, earned_date, delta, entry_type
+             )
+             VALUES ($1, $2, $3, $4, CURRENT_DATE, 2, 'enroll')
+             ON CONFLICT DO NOTHING`,
+            [restaurant.id, insertedCardRes.rows[0].id, diner.id, ch.bill_id]
+          );
+        }
 
         if (ch.bill_id) {
           await client.query(
@@ -558,13 +573,15 @@ export class LoyaltyService {
         return { issued: false };
       }
 
-      // Max 1 stamp per primary phone per day via UNIQUE (restaurant_id, primary_diner_id, earned_date)
+      // Max 1 stamp per primary phone per day via partial unique index on entry_type IN ('earn', 'enroll')
       const ledgerRes = await client.query<{ id: string }>(
         `INSERT INTO stamp_ledger_entries (
-           restaurant_id, loyalty_card_id, primary_diner_id, bill_id, earned_date, delta
+           restaurant_id, loyalty_card_id, primary_diner_id, bill_id, earned_date, delta, entry_type
          )
-         VALUES ($1, $2, $3, $4, CURRENT_DATE, 1)
-         ON CONFLICT (restaurant_id, primary_diner_id, earned_date) DO NOTHING
+         VALUES ($1, $2, $3, $4, CURRENT_DATE, 1, 'earn')
+         ON CONFLICT (restaurant_id, primary_diner_id, earned_date)
+           WHERE entry_type IN ('earn', 'enroll')
+           DO NOTHING
          RETURNING id`,
         [restaurantId, card.id, bill.primary_diner_id, bill.id]
       );
@@ -637,6 +654,14 @@ export class LoyaltyService {
          WHERE id = $1
          RETURNING *`,
         [card.id, cost]
+      );
+
+      await client.query(
+        `INSERT INTO stamp_ledger_entries (
+           restaurant_id, loyalty_card_id, primary_diner_id, bill_id, earned_date, delta, entry_type
+         )
+         VALUES ($1, $2, $3, $4, CURRENT_DATE, $5, 'redeem')`,
+        [params.restaurantId, card.id, card.primary_diner_id, params.billId, -cost]
       );
 
       await client.query(
