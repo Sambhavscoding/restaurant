@@ -91,12 +91,14 @@ export function createLoyaltyRouter(
           phone?: string;
           code?: string;
           purpose?: "enroll" | "access";
+          marketingConsent?: boolean;
         };
         const { sessionToken, card } = await loyaltyService.verifyOtp({
           restaurantSlug: String(body.restaurantSlug ?? ""),
           phone: String(body.phone ?? ""),
           code: String(body.code ?? ""),
           purpose: (body.purpose ?? "access") as "enroll" | "access",
+          marketingConsent: body.marketingConsent === true,
         });
 
         res.cookie(LOYALTY_SESSION_COOKIE_NAME, sessionToken, {
@@ -127,6 +129,33 @@ export function createLoyaltyRouter(
           return;
         }
         const card = await loyaltyService.getCard(session.restaurantId, session.loyaltyCardId);
+        res.json({ card });
+      } catch (err) {
+        handleLoyaltyError(err, res, next);
+      }
+    }
+  );
+
+  router.post(
+    API_PATHS.LOYALTY_MARKETING_CONSENT,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const cookies = parseCookies(req.headers.cookie);
+        const token = cookies[LOYALTY_SESSION_COOKIE_NAME];
+        const session = await loyaltyService.lookupSession(token ?? "");
+        if (!session) {
+          res.status(401).json({
+            error: { code: "LOYALTY_UNAUTHORIZED", message: "Verify phone and email OTP first." },
+          } satisfies ApiErrorResponse);
+          return;
+        }
+        const body = (req.body ?? {}) as { optedIn?: boolean };
+        const card = await loyaltyService.updateMarketingConsent({
+          restaurantId: session.restaurantId,
+          loyaltyCardId: session.loyaltyCardId,
+          optedIn: Boolean(body.optedIn),
+          source: "loyalty_card",
+        });
         res.json({ card });
       } catch (err) {
         handleLoyaltyError(err, res, next);

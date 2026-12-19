@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 import type {
   LoyaltyCardDto,
+  MarketingConsentStatusDto,
   PilotReportDto,
   RewardRedemptionDto,
   RewardTier,
@@ -26,6 +27,24 @@ import {
 
 const LOYALTY_CONFIG_NOTICE =
   "Reward details, minimum bill, and expiry to be configured post-pitch.";
+export const MARKETING_NOTICE_VERSION = "v1:loyalty_offers_and_updates";
+
+export async function hasActiveMarketingConsent(
+  queryable: Pick<QueryableClient, "query">,
+  restaurantId: string,
+  primaryDinerId: string
+): Promise<boolean> {
+  const res = await queryable.query<{ opted_in: boolean; withdrawn_at: Date | null }>(
+    `SELECT opted_in, withdrawn_at
+     FROM marketing_consents
+     WHERE restaurant_id = $1 AND primary_diner_id = $2
+     ORDER BY created_at DESC, id DESC
+     LIMIT 1`,
+    [restaurantId, primaryDinerId]
+  );
+  const row = res.rows[0];
+  return Boolean(row && row.opted_in === true && row.withdrawn_at === null);
+}
 const LOYALTY_SESSION_HOURS = 2;
 
 type LoyaltyOtpPurpose = "loyalty_enroll" | "loyalty_access";
@@ -114,7 +133,7 @@ export class LoyaltyService {
     client: QueryableClient,
     card: LoyaltyCardRow
   ): Promise<LoyaltyCardDto> {
-    const [ledgerRes, redRes] = await Promise.all([
+    const [ledgerRes, redRes, restRes, consentRes] = await Promise.all([
       client.query<LedgerRow>(
         `SELECT id, bill_id, earned_date, delta, entry_type, created_at
          FROM stamp_ledger_entries
@@ -129,7 +148,44 @@ export class LoyaltyService {
          ORDER BY redeemed_at DESC`,
         [card.id]
       ),
+      client.query<{ name: string }>(
+        `SELECT name FROM restaurants WHERE id = $1 LIMIT 1`,
+        [card.restaurant_id]
+      ),
+      client.query<{
+        opted_in: boolean;
+        notice_version: string;
+        source: string;
+        withdrawn_at: Date | null;
+        created_at: Date;
+      }>(
+        `SELECT opted_in, notice_version, source, withdrawn_at, created_at
+         FROM marketing_consents
+         WHERE restaurant_id = $1 AND primary_diner_id = $2
+         ORDER BY created_at DESC, id DESC
+         LIMIT 1`,
+        [card.restaurant_id, card.primary_diner_id]
+      ),
     ]);
+
+    const latestConsent = consentRes.rows[0];
+    const marketingConsent: MarketingConsentStatusDto = latestConsent
+      ? {
+          optedIn: latestConsent.opted_in && latestConsent.withdrawn_at === null,
+          noticeVersion: latestConsent.notice_version,
+          source: latestConsent.source,
+          updatedAt: new Date(latestConsent.created_at).toISOString(),
+          withdrawnAt: latestConsent.withdrawn_at
+            ? new Date(latestConsent.withdrawn_at).toISOString()
+            : null,
+        }
+      : {
+          optedIn: false,
+          noticeVersion: null,
+          source: null,
+          updatedAt: null,
+          withdrawnAt: null,
+        };
 
     const ledger: StampLedgerEntryDto[] = ledgerRes.rows.map((r) => ({
       id: r.id,
@@ -153,10 +209,12 @@ export class LoyaltyService {
     return {
       id: card.id,
       restaurantId: card.restaurant_id,
+      ...(restRes.rows[0]?.name ? { restaurantName: restRes.rows[0].name } : {}),
       primaryDinerId: card.primary_diner_id,
       verifiedEmail: card.verified_email,
       stampCount: card.stamp_count,
       configNotice: LOYALTY_CONFIG_NOTICE,
+      marketingConsent,
       ledger,
       redemptions,
       createdAt: new Date(card.created_at).toISOString(),
@@ -370,11 +428,78 @@ export class LoyaltyService {
     return { ok: true, message: "Verification code sent to your email." };
   }
 
+  private async recordMarketingConsentTx(
+    client: QueryableClient,
+    params: {
+      restaurantId: string;
+      primaryDinerId: string;
+      optedIn: boolean;
+      source: string;
+    }
+  ): Promise<void> {
+    if (params.optedIn) {
+      await client.query(
+        `INSERT INTO marketing_consents (
+           restaurant_id, primary_diner_id, opted_in, notice_version, source, withdrawn_at
+         )
+         VALUES ($1, $2, true, $3, $4, NULL)`,
+        [params.restaurantId, params.primaryDinerId, MARKETING_NOTICE_VERSION, params.source]
+      );
+      return;
+    }
+
+    await client.query(
+      `UPDATE marketing_consents
+       SET withdrawn_at = now()
+       WHERE restaurant_id = $1
+         AND primary_diner_id = $2
+         AND opted_in = true
+         AND withdrawn_at IS NULL`,
+      [params.restaurantId, params.primaryDinerId]
+    );
+
+    await client.query(
+      `INSERT INTO marketing_consents (
+         restaurant_id, primary_diner_id, opted_in, notice_version, source, withdrawn_at
+       )
+       VALUES ($1, $2, false, $3, $4, now())`,
+      [params.restaurantId, params.primaryDinerId, MARKETING_NOTICE_VERSION, params.source]
+    );
+  }
+
+  async updateMarketingConsent(params: {
+    restaurantId: string;
+    loyaltyCardId: string;
+    optedIn: boolean;
+    source: string;
+  }): Promise<LoyaltyCardDto> {
+    return withTenantTransaction(this.pool, params.restaurantId, async (client) => {
+      const cardRes = await client.query<LoyaltyCardRow>(
+        `SELECT * FROM loyalty_cards WHERE id = $1 FOR UPDATE`,
+        [params.loyaltyCardId]
+      );
+      const card = cardRes.rows[0];
+      if (!card) {
+        throw new LoyaltyServiceError("CARD_NOT_FOUND", "Loyalty card not found.", 404);
+      }
+
+      await this.recordMarketingConsentTx(client, {
+        restaurantId: params.restaurantId,
+        primaryDinerId: card.primary_diner_id,
+        optedIn: params.optedIn,
+        source: params.source,
+      });
+
+      return this.loadCardDetails(client, card);
+    });
+  }
+
   async verifyOtp(params: {
     restaurantSlug: string;
     phone: string;
     code: string;
     purpose: "enroll" | "access";
+    marketingConsent?: boolean;
   }): Promise<{ sessionToken: string; card: LoyaltyCardDto }> {
     const cleanCode = params.code.trim();
     if (!/^\d{6}$/.test(cleanCode)) {
@@ -497,6 +622,15 @@ export class LoyaltyService {
       );
 
       const card = await this.loadCardDetails(client, cardRow);
+      if (params.marketingConsent === true) {
+        await this.recordMarketingConsentTx(client, {
+          restaurantId: restaurant.id,
+          primaryDinerId: diner.id,
+          optedIn: true,
+          source: params.purpose === "enroll" ? "loyalty_enroll" : "loyalty_access",
+        });
+        return { sessionToken, card: await this.loadCardDetails(client, cardRow) };
+      }
       return { sessionToken, card };
     });
 

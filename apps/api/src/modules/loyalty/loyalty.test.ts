@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { LoyaltyService, LoyaltyServiceError } from "./loyalty.service.js";
+import {
+  hasActiveMarketingConsent,
+  LoyaltyService,
+  LoyaltyServiceError,
+} from "./loyalty.service.js";
 
 const REST_ID = "11111111-1111-4111-8111-111111111111";
 const DINER_1 = "dddd1111-dddd-4ddd-8ddd-dddddddddddd";
@@ -598,4 +602,22 @@ test("Loyalty OTP requests enforce 60s cooldown and per-IP rate limits", async (
       }),
     (err: unknown) => err instanceof LoyaltyServiceError && err.code === "OTP_DEVICE_LIMIT"
   );
+});
+
+test("hasActiveMarketingConsent returns true only for active, non-withdrawn consent", async () => {
+  const rows: Array<{ opted_in: boolean; withdrawn_at: Date | null }> = [];
+  const queryable = {
+    query: async () => ({ rows: rows.length > 0 ? [rows[rows.length - 1]!] : [] }),
+  } as never;
+
+  assert.equal(await hasActiveMarketingConsent(queryable, REST_ID, DINER_1), false);
+
+  rows.push({ opted_in: false, withdrawn_at: new Date() });
+  assert.equal(await hasActiveMarketingConsent(queryable, REST_ID, DINER_1), false);
+
+  rows.push({ opted_in: true, withdrawn_at: null });
+  assert.equal(await hasActiveMarketingConsent(queryable, REST_ID, DINER_1), true);
+
+  rows.push({ opted_in: true, withdrawn_at: new Date() });
+  assert.equal(await hasActiveMarketingConsent(queryable, REST_ID, DINER_1), false);
 });

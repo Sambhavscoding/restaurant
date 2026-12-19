@@ -78,6 +78,7 @@ export const API_PATHS = {
   LOYALTY_OTP_VERIFY: "/api/loyalty/otp/verify",
   LOYALTY_CARD: "/api/loyalty/card",
   LOYALTY_REDEEM: "/api/loyalty/redeem",
+  LOYALTY_MARKETING_CONSENT: "/api/loyalty/marketing-consent",
   LOYALTY_RATINGS: "/api/loyalty/ratings",
   ADMIN_REPORTS_PILOT: "/api/admin/reports/pilot",
   AI_CHAT: "/api/ai/chat",
@@ -660,13 +661,23 @@ export interface RewardRedemptionDto {
   redeemedAt: string;
 }
 
+export interface MarketingConsentStatusDto {
+  optedIn: boolean;
+  noticeVersion: string | null;
+  source: string | null;
+  updatedAt: string | null;
+  withdrawnAt: string | null;
+}
+
 export interface LoyaltyCardDto {
   id: string;
   restaurantId: string;
+  restaurantName?: string;
   primaryDinerId: string;
   verifiedEmail: string;
   stampCount: number;
   configNotice: string;
+  marketingConsent?: MarketingConsentStatusDto;
   ledger: StampLedgerEntryDto[];
   redemptions: RewardRedemptionDto[];
   createdAt: string;
