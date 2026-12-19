@@ -4,6 +4,7 @@ export interface WebEnvConfig {
   dataMode: typeof PROTOTYPE_MODES.DATA_MODE;
   paymentMode: PaymentMode;
   wsUrl: string;
+  appUrl: string | null;
 }
 
 /**
@@ -25,9 +26,12 @@ export function getWebEnvConfig(): WebEnvConfig {
         ? "gateway"
         : "disabled";
 
+  const rawAppUrl = (process.env.NEXT_PUBLIC_APP_URL ?? "").trim().replace(/\/+$/, "");
+
   return {
     dataMode: PROTOTYPE_MODES.DATA_MODE,
     paymentMode,
     wsUrl: process.env.NEXT_PUBLIC_WS_URL ?? "ws://127.0.0.1:4000",
+    appUrl: rawAppUrl || null,
   };
 }

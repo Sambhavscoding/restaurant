@@ -11,10 +11,11 @@ import {
 
 export function GuestJoinCard() {
   const searchParams = useSearchParams();
-  const qrToken = searchParams.get("table") ?? "";
+  const qrToken = (searchParams.get("table") ?? "").trim();
 
   const [info, setInfo] = useState<GuestJoinInfoResponse | null>(null);
   const [joined, setJoined] = useState<GuestJoinResponse | null>(null);
+  const [invalidToken, setInvalidToken] = useState(false);
   const [code, setCode] = useState("");
   const [phone, setPhone] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -23,11 +24,14 @@ export function GuestJoinCard() {
 
   const loadInfo = useCallback(async (clearError = true) => {
     if (!qrToken) {
-      setError("Scan a valid table QR code to join.");
+      setInfo(null);
+      setInvalidToken(false);
+      setError(null);
       setLoading(false);
       return;
     }
     setLoading(true);
+    setInvalidToken(false);
     if (clearError) {
       setError(null);
     }
@@ -36,6 +40,11 @@ export function GuestJoinCard() {
         `${API_PATHS.GUEST_JOIN_INFO}?table=${encodeURIComponent(qrToken)}`,
         { credentials: "include", cache: "no-store" }
       );
+      if (res.status === 404) {
+        setInfo(null);
+        setInvalidToken(true);
+        return;
+      }
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data?.error?.message ?? "Unable to load table details");
@@ -87,6 +96,36 @@ export function GuestJoinCard() {
     return (
       <article className="auth-card">
         <p className="meta">Checking table QR...</p>
+      </article>
+    );
+  }
+
+  if (!qrToken) {
+    return (
+      <article className="auth-card" data-testid="join-missing-qr">
+        <div style={{ display: "flex", flexDirection: "column", gap: "10px", alignItems: "flex-start" }}>
+          <h1 style={{ fontSize: "24px", fontWeight: 700, letterSpacing: "-0.3px", lineHeight: "32px" }}>
+            Please scan the QR code on your table to start ordering
+          </h1>
+          <p style={{ fontSize: "14px", color: "var(--muted)", lineHeight: "20px" }}>
+            Use your phone camera to scan the QR code on your table. Ask staff if the code is damaged or missing.
+          </p>
+        </div>
+      </article>
+    );
+  }
+
+  if (invalidToken) {
+    return (
+      <article className="auth-card" data-testid="join-invalid-qr">
+        <div style={{ display: "flex", flexDirection: "column", gap: "10px", alignItems: "flex-start" }}>
+          <h1 style={{ fontSize: "24px", fontWeight: 700, letterSpacing: "-0.3px", lineHeight: "32px" }}>
+            This table code is not working. Please ask a staff member for help.
+          </h1>
+          <p style={{ fontSize: "14px", color: "var(--muted)", lineHeight: "20px" }}>
+            Please ask your waiter or host to check the table code or seat you at an active table.
+          </p>
+        </div>
       </article>
     );
   }

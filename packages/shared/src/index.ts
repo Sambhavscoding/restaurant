@@ -96,6 +96,7 @@ export type DietaryTag = "veg" | "non_veg" | "jain";
 export interface OutletDto {
   id: string;
   restaurantId: string;
+  restaurantName?: string;
   name: string;
   activeTableCount: number;
   gstRateBps: number;

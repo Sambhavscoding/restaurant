@@ -23,6 +23,7 @@ export class SetupServiceError extends Error {
 interface OutletRow {
   id: string;
   restaurant_id: string;
+  restaurant_name?: string;
   name: string;
   gst_rate_bps: number;
   ai_chat_enabled?: boolean;
@@ -56,6 +57,7 @@ function mapOutletRow(row: OutletRow, activeTableCount: number): OutletDto {
   return {
     id: row.id,
     restaurantId: row.restaurant_id,
+    ...(row.restaurant_name ? { restaurantName: row.restaurant_name } : {}),
     name: row.name,
     activeTableCount,
     gstRateBps: Number(row.gst_rate_bps ?? 500),
@@ -119,7 +121,7 @@ export class SetupService {
 
   private async getSingleOutlet(client: QueryableClient): Promise<OutletRow> {
     const res = await client.query<OutletRow>(
-      `SELECT o.id, o.restaurant_id, o.name, o.gst_rate_bps,
+      `SELECT o.id, o.restaurant_id, r.name AS restaurant_name, o.name, o.gst_rate_bps,
               r.ai_chat_enabled, r.timezone, o.is_active, o.updated_at
        FROM outlets o
        JOIN restaurants r ON r.id = o.restaurant_id

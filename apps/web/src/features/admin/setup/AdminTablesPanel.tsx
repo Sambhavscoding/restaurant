@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import Link from "next/link";
 import {
   API_PATHS,
   type OutletDto,
@@ -325,9 +326,18 @@ export function AdminTablesPanel() {
       </section>
 
       <section className="card" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap" }}>
           <h2>Tables &amp; QR Management</h2>
-          <span className="meta">{tables.length} tables</span>
+          <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+            <span className="meta">{tables.length} tables</span>
+            <Link
+              href="/admin/setup/qr"
+              className="btn btn-sm"
+              data-testid="open-printable-qr-link"
+            >
+              Printable QR Codes
+            </Link>
+          </div>
         </div>
 
         {loading ? (

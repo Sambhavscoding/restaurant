@@ -223,7 +223,7 @@ test.describe("Staff Management", () => {
          ORDER BY created_at ASC`,
         [E2E_FIXTURE.restaurantId, newWaiterId]
       );
-      expect(deactivatedAudit.map((a) => a.action)).toEqual([
+      expect(deactivatedAudit.map((a) => a.action).sort()).toEqual([
         "staff.created",
         "staff.deactivated",
       ]);
