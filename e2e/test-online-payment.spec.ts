@@ -97,9 +97,36 @@ test.describe("Test-Only Online Payment Simulator", () => {
       expect(attemptsAfterUpi[0].status).toBe("pending");
       expect(attemptsAfterUpi[0].amountPaise).toBe(40950);
 
+      // Guest CANNOT supply simulatedOutcome to mark their own bill paid (403, bill stays open)
+      const guestSimRes = await diner1.request.post(
+        `${API_PATHS.PAYMENTS_RECONCILE}/${attemptsAfterUpi[0].id}/reconcile`,
+        {
+          headers: { "X-Requested-With": "fetch" },
+          data: { simulatedOutcome: "succeeded" },
+        }
+      );
+      expect(guestSimRes.status()).toBe(403);
+      const dbBillAfterGuestSim = await getDbBillForSession(E2E_FIXTURE.tables.t1.sessionId);
+      expect(dbBillAfterGuestSim!.status).toBe("open");
+
       // 2. Admin has no manual "mark paid" for online payments (cash buttons disabled + API refuses 409)
       const adminPage = await admin.newPage();
       const adminGuard = attachPageErrorGuard(adminPage);
+
+      // When server paymentMode is not test_only (e.g. gateway), simulator buttons are absent from admin UI
+      await adminPage.route(`**${API_PATHS.PROTOTYPE_STATUS}`, async (route) => {
+        const resp = await route.fetch();
+        const json = (await resp.json()) as Record<string, unknown>;
+        await route.fulfill({
+          response: resp,
+          json: { ...json, paymentMode: "gateway" },
+        });
+      });
+      await adminPage.goto("/admin/billing");
+      await expect(adminPage.getByRole("button", { name: "Simulate Gateway Paid (Test)" })).toHaveCount(0);
+      await expect(adminPage.getByRole("button", { name: "Simulate Failed (Test)" })).toHaveCount(0);
+      await adminPage.unroute(`**${API_PATHS.PROTOTYPE_STATUS}`);
+
       await adminPage.goto("/admin/billing");
 
       await expect(adminPage.getByTestId(`admin-verify-cash-${dbBill1!.id}`)).toBeDisabled();
@@ -138,7 +165,8 @@ test.describe("Test-Only Online Payment Simulator", () => {
 
       const attemptsDuringCard = await getDbPaymentAttemptsForBill(dbBill1!.id);
       expect(attemptsDuringCard).toHaveLength(2);
-      const cardAttempt1 = attemptsDuringCard[1];
+      const cardAttempt1 = attemptsDuringCard.find((a) => a.status === "pending")!;
+      expect(cardAttempt1).toBeTruthy();
       expect(cardAttempt1.method).toBe("card");
       expect(cardAttempt1.status).toBe("pending");
 
@@ -152,7 +180,7 @@ test.describe("Test-Only Online Payment Simulator", () => {
       expect(expireRes.ok()).toBe(true);
 
       const attemptsAfterExpire = await getDbPaymentAttemptsForBill(dbBill1!.id);
-      expect(attemptsAfterExpire[1].status).toBe("expired");
+      expect(attemptsAfterExpire.find((a) => a.id === cardAttempt1.id)?.status).toBe("expired");
 
       await dinerPage.reload();
       await expect(dinerPage.getByTestId("pay-card-btn")).toBeVisible();
@@ -163,7 +191,8 @@ test.describe("Test-Only Online Payment Simulator", () => {
 
       const attemptsBeforeConfirm = await getDbPaymentAttemptsForBill(dbBill1!.id);
       expect(attemptsBeforeConfirm).toHaveLength(3);
-      const cardAttempt2 = attemptsBeforeConfirm[2];
+      const cardAttempt2 = attemptsBeforeConfirm.find((a) => a.status === "pending")!;
+      expect(cardAttempt2).toBeTruthy();
       expect(cardAttempt2.status).toBe("pending");
       expect(cardAttempt2.providerPaymentId).toBeTruthy();
 

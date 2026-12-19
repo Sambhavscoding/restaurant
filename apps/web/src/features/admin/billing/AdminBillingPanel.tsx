@@ -6,8 +6,11 @@ import {
   type AdminAiMetricsResponse,
   type BillDto,
   type DailySalesReportDto,
+  type PaymentMode,
   type PilotReportDto,
+  type PrototypeStatusResponse,
 } from "@restaurant/shared";
+import { getWebEnvConfig } from "@/lib/env";
 import { useRealtime } from "@/lib/realtime/useRealtime";
 
 function formatInr(paise: number): string {
@@ -23,10 +26,17 @@ export function AdminBillingPanel() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [serverPaymentMode, setServerPaymentMode] = useState<PaymentMode | null>(null);
+  const [serverEnv, setServerEnv] = useState<string | null>(null);
+  const webPaymentMode = getWebEnvConfig().paymentMode;
+  const isSimulatorActive =
+    webPaymentMode === "test_only" &&
+    serverPaymentMode === "test_only" &&
+    serverEnv !== "production";
 
   const loadAll = useCallback(async () => {
     try {
-      const [billsRes, repRes, pilotRes, aiRes] = await Promise.all([
+      const [billsRes, repRes, pilotRes, aiRes, statusRes] = await Promise.all([
         fetch(API_PATHS.BILLING_ADMIN, { credentials: "include", cache: "no-store" }),
         fetch(`${API_PATHS.ADMIN_REPORTS_DAILY}?date=${encodeURIComponent(reportDate)}`, {
           credentials: "include",
@@ -34,7 +44,13 @@ export function AdminBillingPanel() {
         }),
         fetch(API_PATHS.ADMIN_REPORTS_PILOT, { credentials: "include", cache: "no-store" }),
         fetch(API_PATHS.ADMIN_AI_METRICS, { credentials: "include", cache: "no-store" }),
+        fetch(API_PATHS.PROTOTYPE_STATUS, { cache: "no-store" }),
       ]);
+      if (statusRes.ok) {
+        const sData = (await statusRes.json()) as PrototypeStatusResponse;
+        setServerPaymentMode(sData.paymentMode);
+        setServerEnv(sData.environment);
+      }
       if (billsRes.ok) {
         const bData = await billsRes.json();
         setBills((bData.bills ?? []) as BillDto[]);
@@ -483,11 +499,12 @@ export function AdminBillingPanel() {
                         {attempt.failureReason && (
                           <span className="meta" style={{ fontSize: "12px" }}>{attempt.failureReason}</span>
                         )}
-                        {attempt.status === "pending" && attempt.method !== "cash" && (
+                        {attempt.status === "pending" && attempt.method !== "cash" && isSimulatorActive && (
                           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                             <button
                               type="button"
                               className="btn btn-sm"
+                              data-testid={`admin-sim-paid-${attempt.id}`}
                               disabled={busyId === attempt.id}
                               onClick={() => void handleReconcile(attempt.id, "succeeded")}
                             >
@@ -496,6 +513,7 @@ export function AdminBillingPanel() {
                             <button
                               type="button"
                               className="btn btn-sm"
+                              data-testid={`admin-sim-fail-${attempt.id}`}
                               style={{ color: "var(--warn)", borderColor: "#f5b7b1" }}
                               disabled={busyId === attempt.id}
                               onClick={() => void handleReconcile(attempt.id, "failed")}

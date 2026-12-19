@@ -1,11 +1,11 @@
-import { type AppEnvironment, PROTOTYPE_MODES } from "@restaurant/shared";
+import { type AppEnvironment, type PaymentMode, PROTOTYPE_MODES } from "@restaurant/shared";
 
 export interface ApiConfig {
   port: number;
   environment: AppEnvironment;
   frontendOrigin: string;
   dataMode: typeof PROTOTYPE_MODES.DATA_MODE;
-  paymentMode: typeof PROTOTYPE_MODES.PAYMENT_MODE;
+  paymentMode: PaymentMode;
   /**
    * Optional in RO-01/RO-02; never queried by /health or /api/health.
    * SUPABASE_DB_URL uses the transaction pooler with a restricted NOBYPASSRLS role.
@@ -44,6 +44,12 @@ const ALLOWED_ENVIRONMENTS: ReadonlySet<string> = new Set([
  */
 export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
   const rawEnv = (env.APP_ENV ?? env.NODE_ENV ?? "development").trim();
+  const rawPaymentMode = (env.PAYMENT_MODE ?? "").trim();
+  if (rawEnv === "production" && rawPaymentMode === PROTOTYPE_MODES.PAYMENT_MODE) {
+    throw new Error(
+      `Refusing to start in production with PAYMENT_MODE="${PROTOTYPE_MODES.PAYMENT_MODE}".`
+    );
+  }
   if (!ALLOWED_ENVIRONMENTS.has(rawEnv)) {
     throw new Error(
       `Unsupported APP_ENV/NODE_ENV "${rawEnv}". Pitch prototype allows only: development, prototype, test.`
@@ -57,12 +63,13 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     );
   }
 
-  const paymentMode = (env.PAYMENT_MODE ?? PROTOTYPE_MODES.PAYMENT_MODE).trim();
-  if (paymentMode !== PROTOTYPE_MODES.PAYMENT_MODE) {
-    throw new Error(
-      `Unsupported PAYMENT_MODE "${paymentMode}". Pitch prototype must use "${PROTOTYPE_MODES.PAYMENT_MODE}".`
-    );
-  }
+  // Fail closed: missing or unknown PAYMENT_MODE defaults to "disabled" (simulator OFF).
+  const paymentMode: PaymentMode =
+    rawPaymentMode === PROTOTYPE_MODES.PAYMENT_MODE
+      ? "test_only"
+      : rawPaymentMode === "gateway"
+        ? "gateway"
+        : "disabled";
 
   const rawPort = env.PORT ?? "4000";
   const port = Number.parseInt(rawPort, 10);
@@ -118,7 +125,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     environment: rawEnv as AppEnvironment,
     frontendOrigin,
     dataMode: PROTOTYPE_MODES.DATA_MODE,
-    paymentMode: PROTOTYPE_MODES.PAYMENT_MODE,
+    paymentMode,
     supabaseDbUrl: env.SUPABASE_DB_URL?.trim() || undefined,
     supabaseDirectUrl: env.SUPABASE_DIRECT_URL?.trim() || undefined,
     supabaseSslRejectUnauthorized,

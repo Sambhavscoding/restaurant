@@ -653,7 +653,15 @@ export class PaymentsService {
     restaurantId: string;
     attemptId: string;
     simulatedOutcome?: "succeeded" | "failed" | "expired";
+    allowSimulation?: boolean;
   }): Promise<PaymentAttemptDto> {
+    if (params.simulatedOutcome !== undefined && !params.allowSimulation) {
+      throw new PaymentsServiceError(
+        "SIMULATOR_DISABLED",
+        "Payment simulation is not permitted.",
+        403
+      );
+    }
     const result = await withTenantTransaction(this.pool, params.restaurantId, async (client) => {
       const attemptRes = await client.query<PaymentAttemptRow>(
         `SELECT * FROM payment_attempts WHERE id = $1 FOR UPDATE`,

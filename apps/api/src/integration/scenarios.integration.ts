@@ -1047,6 +1047,89 @@ test(
           });
         }
       );
+
+      await t.test(
+        "12) Payment simulator lock: non-test_only modes and guest simulatedOutcome are refused and bill stays open",
+        async () => {
+          const { loadApiConfig } = await import("../config/env.js");
+          assert.equal(loadApiConfig({ NODE_ENV: "test", PAYMENT_MODE: "test_only" }).paymentMode, "test_only");
+          assert.equal(loadApiConfig({ NODE_ENV: "test", PAYMENT_MODE: "gateway" }).paymentMode, "gateway");
+          assert.equal(loadApiConfig({ NODE_ENV: "test", PAYMENT_MODE: "bogus" }).paymentMode, "disabled");
+          assert.equal(loadApiConfig({ NODE_ENV: "test" }).paymentMode, "disabled");
+          assert.throws(
+            () => loadApiConfig({ NODE_ENV: "production", PAYMENT_MODE: "test_only" }),
+            /Refusing to start in production/
+          );
+
+          const menuService = new MenuService(apiPool);
+          const cartsService = new CartsService(apiPool, menuService);
+          const ordersService = new OrdersService(apiPool, menuService);
+          const billingService = new BillingService(apiPool);
+          const gateway = new TestPaymentSimulatorAdapter();
+          const paymentsService = new PaymentsService(apiPool, gateway, billingService);
+
+          // Create an active session, order, bill, and pending UPI attempt
+          let sess12Id = "";
+          let staff12Id = "";
+          const adminClient12 = await createAdminClient(TEST_DB_URL!);
+          try {
+            const sRes = await adminClient12.query<{ id: string }>(
+              `SELECT id FROM staff_memberships WHERE restaurant_id = $1 LIMIT 1`,
+              [RESTAURANT_ID]
+            );
+            staff12Id = sRes.rows[0]!.id;
+          } finally {
+            await adminClient12.end();
+          }
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            const t12Res = await client.query<{ id: string }>(
+              `INSERT INTO tables (restaurant_id, outlet_id, table_number, qr_token, status, assigned_waiter_id)
+               VALUES ($1, $2, 'T-SIMLOCK', 'qr-t-simlock', 'Occupied', $3)
+               RETURNING id`,
+              [RESTAURANT_ID, OUTLET_ID, staff12Id]
+            );
+            const s12Res = await client.query<{ id: string }>(
+              `INSERT INTO table_sessions (restaurant_id, table_id, join_code, status)
+               VALUES ($1, $2, '4321', 'active')
+               RETURNING id`,
+              [RESTAURANT_ID, t12Res.rows[0]!.id]
+            );
+            sess12Id = s12Res.rows[0]!.id;
+          });
+          const cart12 = await cartsService.addItem(RESTAURANT_ID, sess12Id, {
+            menuItemId: ITEM_1_ID,
+            quantity: 1,
+            expectedVersion: 0,
+          });
+          const ord12 = await cartsService.submitCart(RESTAURANT_ID, sess12Id, {
+            expectedVersion: cart12.version,
+            idempotencyKey: "sim-lock-ord-1",
+          });
+          await ordersService.acceptOrder(RESTAURANT_ID, staff12Id, ord12.id);
+          const bill12 = await billingService.recalculateAndGetBill(RESTAURANT_ID, sess12Id);
+          const attempt12 = await paymentsService.createOnlineAttempt({
+            restaurantId: RESTAURANT_ID,
+            tableSessionId: sess12Id,
+            method: "upi",
+            amountPaise: bill12.totalPaise,
+            idempotencyKey: "sim-lock-att-1",
+          });
+
+          // Even on PaymentsService directly, allowSimulation=false (default) refuses simulatedOutcome
+          await assert.rejects(
+            () =>
+              paymentsService.reconcileAttempt({
+                restaurantId: RESTAURANT_ID,
+                attemptId: attempt12.id,
+                simulatedOutcome: "succeeded",
+              }),
+            (err: unknown) => err instanceof Error && "code" in err && (err as { code: string }).code === "SIMULATOR_DISABLED"
+          );
+
+          const billStillOpen = await billingService.recalculateAndGetBill(RESTAURANT_ID, sess12Id);
+          assert.equal(billStillOpen.status, "open");
+        }
+      );
     } finally {
       await apiPool.end();
     }
