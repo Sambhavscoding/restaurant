@@ -1130,6 +1130,156 @@ test(
           assert.equal(billStillOpen.status, "open");
         }
       );
+
+      await t.test(
+        "13) Loyalty ledger completeness, consistency invariant, and concurrent earn/redeem locking",
+        async () => {
+          let capturedCode = "";
+          const captureSender = {
+            sendStaffOtpEmail: async (payload: { code: string }) => {
+              capturedCode = payload.code;
+            },
+          };
+          const loyService = new LoyaltyService(
+            apiPool,
+            captureSender,
+            "loyalty-test-secret",
+            "loyalty-phone-secret"
+          );
+
+          const phone13 = "+91 99999 13131";
+          const email13 = "diner13@example.com";
+          await loyService.requestOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: phone13,
+            email: email13,
+            purpose: "enroll",
+            ip: "10.0.0.13",
+            userAgent: "ua-13",
+          });
+          assert.match(capturedCode, /^\d{6}$/);
+
+          const { card: enrolledCard } = await loyService.verifyOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: phone13,
+            code: capturedCode,
+            purpose: "enroll",
+          });
+          assert.equal(enrolledCard.stampCount, 2);
+          assert.equal(enrolledCard.ledger.length, 1);
+          assert.equal(enrolledCard.ledger[0]!.delta, 2);
+          assert.equal(enrolledCard.ledger[0]!.entryType, "enroll");
+          assert.equal(enrolledCard.ledger[0]!.billId, null);
+
+          // Create 2 paid bills for this diner on a fresh table
+          let b13a = "";
+          let b13b = "";
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            const tRes = await client.query<{ id: string }>(
+              `INSERT INTO tables (restaurant_id, outlet_id, table_number, qr_token, status)
+               VALUES ($1, $2, 'T-LOY13', 'qr-t-loy13', 'Occupied')
+               RETURNING id`,
+              [RESTAURANT_ID, OUTLET_ID]
+            );
+            const tId = tRes.rows[0]!.id;
+            const sResA = await client.query<{ id: string }>(
+              `INSERT INTO table_sessions (restaurant_id, table_id, join_code, status, primary_diner_id)
+               VALUES ($1, $2, '6111', 'closed', $3) RETURNING id`,
+              [RESTAURANT_ID, tId, enrolledCard.primaryDinerId]
+            );
+            const sResB = await client.query<{ id: string }>(
+              `INSERT INTO table_sessions (restaurant_id, table_id, join_code, status, primary_diner_id)
+               VALUES ($1, $2, '6112', 'closed', $3) RETURNING id`,
+              [RESTAURANT_ID, tId, enrolledCard.primaryDinerId]
+            );
+            const bResA = await client.query<{ id: string }>(
+              `INSERT INTO bills (restaurant_id, table_session_id, subtotal_paise, tax_paise, total_paise, status, paid_method, paid_at)
+               VALUES ($1, $2, 10000, 500, 10500, 'paid', 'cash', now()) RETURNING id`,
+              [RESTAURANT_ID, sResA.rows[0]!.id]
+            );
+            const bResB = await client.query<{ id: string }>(
+              `INSERT INTO bills (restaurant_id, table_session_id, subtotal_paise, tax_paise, total_paise, status, paid_method, paid_at)
+               VALUES ($1, $2, 10000, 500, 10500, 'paid', 'cash', now()) RETURNING id`,
+              [RESTAURANT_ID, sResB.rows[0]!.id]
+            );
+            b13a = bResA.rows[0]!.id;
+            b13b = bResB.rows[0]!.id;
+          });
+
+          // Same-day paid bill after enrollment earns 0 extra stamps
+          const sameDayEarn = await loyService.issueStampForPaidBill(RESTAURANT_ID, b13a);
+          assert.equal(sameDayEarn.issued, false);
+
+          // Move enrollment entry to yesterday, then run two simultaneous issueStampForPaidBill calls -> only 1 awards +1
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            await client.query(
+              `UPDATE stamp_ledger_entries
+               SET earned_date = CURRENT_DATE - 1
+               WHERE loyalty_card_id = $1 AND entry_type = 'enroll'`,
+              [enrolledCard.id]
+            );
+          });
+
+          const [earnA, earnB] = await Promise.all([
+            loyService.issueStampForPaidBill(RESTAURANT_ID, b13a),
+            loyService.issueStampForPaidBill(RESTAURANT_ID, b13b),
+          ]);
+          assert.equal([earnA.issued, earnB.issued].filter(Boolean).length, 1);
+
+          // Set card to 6 stamps cleanly via opening_balance/earn so ledger sum = 6, then race two 5-stamp redemptions
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            await client.query(
+              `INSERT INTO stamp_ledger_entries (
+                 restaurant_id, loyalty_card_id, primary_diner_id, bill_id, earned_date, delta, entry_type
+               )
+               VALUES ($1, $2, $3, NULL, CURRENT_DATE - 2, 3, 'opening_balance')`,
+              [RESTAURANT_ID, enrolledCard.id, enrolledCard.primaryDinerId]
+            );
+            await client.query(
+              `UPDATE loyalty_cards SET stamp_count = 6 WHERE id = $1`,
+              [enrolledCard.id]
+            );
+          });
+
+          const [red1, red2] = await Promise.allSettled([
+            loyService.redeemReward({
+              restaurantId: RESTAURANT_ID,
+              loyaltyCardId: enrolledCard.id,
+              billId: b13a,
+              rewardTier: "5_stamp",
+              idempotencyKey: "race-red-1",
+            }),
+            loyService.redeemReward({
+              restaurantId: RESTAURANT_ID,
+              loyaltyCardId: enrolledCard.id,
+              billId: b13b,
+              rewardTier: "5_stamp",
+              idempotencyKey: "race-red-2",
+            }),
+          ]);
+          const fulfilled = [red1, red2].filter((r) => r.status === "fulfilled");
+          const rejected = [red1, red2].filter((r) => r.status === "rejected");
+          assert.equal(fulfilled.length, 1);
+          assert.equal(rejected.length, 1);
+
+          const finalCard = await loyService.getCard(RESTAURANT_ID, enrolledCard.id);
+          assert.equal(finalCard.stampCount, 1);
+
+          // Consistency invariant across ALL loyalty cards in DB: stamp_count === SUM(ledger.delta)
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            const mismatchRes = await client.query<{ cnt: number }>(
+              `SELECT COUNT(*)::int AS cnt
+               FROM loyalty_cards lc
+               WHERE lc.stamp_count <> COALESCE((
+                 SELECT SUM(sle.delta)::int
+                 FROM stamp_ledger_entries sle
+                 WHERE sle.loyalty_card_id = lc.id
+               ), 0)`
+            );
+            assert.equal(mismatchRes.rows[0]!.cnt, 0);
+          });
+        }
+      );
     } finally {
       await apiPool.end();
     }

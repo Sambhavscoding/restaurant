@@ -642,11 +642,14 @@ export interface DailySalesReportDto {
 
 export type RewardTier = "5_stamp" | "10_stamp";
 
+export type StampLedgerEntryType = "earn" | "enroll" | "redeem" | "opening_balance";
+
 export interface StampLedgerEntryDto {
   id: string;
-  billId: string;
+  billId: string | null;
   earnedDate: string;
   delta: number;
+  entryType?: StampLedgerEntryType;
   createdAt: string;
 }
 
