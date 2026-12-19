@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import pg from "pg";
@@ -55,7 +56,7 @@ export const E2E_FIXTURE = {
     biryani: "e2e00000-0000-4000-8000-000000000041",
     sides: "e2e00000-0000-4000-8000-000000000042",
   },
-} as const;
+};
 
 export async function createE2eAdminClient(): Promise<pg.Client> {
   const safeUrl = assertSafeE2eEnvironment();
@@ -65,6 +66,14 @@ export async function createE2eAdminClient(): Promise<pg.Client> {
 }
 
 export async function resetAndSeedE2eDatabase(): Promise<void> {
+  // Fresh random actor/session IDs per spec run prevent in-memory per-actor rate limits
+  // (e.g. MAX_WS_TICKETS_PER_ACTOR_PER_MIN) from carrying over across sequential specs.
+  E2E_FIXTURE.staff.admin.id = crypto.randomUUID();
+  E2E_FIXTURE.staff.waiter.id = crypto.randomUUID();
+  E2E_FIXTURE.staff.kitchen.id = crypto.randomUUID();
+  E2E_FIXTURE.tables.t1.sessionId = crypto.randomUUID();
+  E2E_FIXTURE.tables.t2.sessionId = crypto.randomUUID();
+
   const admin = await createE2eAdminClient();
 
   try {
