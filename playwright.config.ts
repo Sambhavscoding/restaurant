@@ -33,6 +33,7 @@ export default defineConfig({
         PROTOTYPE_DATA_MODE: "dummy",
         PAYMENT_MODE: "test_only",
         AI_PROVIDER: "dummy",
+        ENABLE_E2E_OTP_CAPTURE: "true",
         SUPABASE_DB_URL: e2eAppDbUrl,
         SUPABASE_DIRECT_URL: e2eAdminDbUrl,
         SUPABASE_SSL_REJECT_UNAUTHORIZED: "false",
