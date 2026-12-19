@@ -6,7 +6,7 @@ import type { ApiConfig } from "./config/env.js";
 import { createHealthRouter } from "./modules/health/health.routes.js";
 import { createPrototypeRouter } from "./modules/prototype/prototype.routes.js";
 import { createCsrfMiddleware } from "./middleware/csrf.js";
-import { createEmailSender, type EmailSender } from "./auth/email-sender.js";
+import { createEmailSender, E2eMemoryEmailSender, type EmailSender } from "./auth/email-sender.js";
 import {
   StaffAuthService,
   type SessionRevocationHook,
@@ -132,6 +132,17 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
       throw new Error("OTP_HMAC_SECRET is required when database pool is enabled.");
     }
     const emailSender = deps.emailSender ?? createEmailSender(config);
+    if (emailSender instanceof E2eMemoryEmailSender) {
+      app.get("/api/test/captured-otp", (req: Request, res: Response) => {
+        const email = typeof req.query.email === "string" ? req.query.email : "";
+        const code = email ? emailSender.getLatestCode(email) : null;
+        if (!code) {
+          res.status(404).json({ error: { code: "NOT_FOUND", message: "No captured OTP." } });
+          return;
+        }
+        res.json({ code });
+      });
+    }
     const authService = new StaffAuthService(
       deps.pool,
       emailSender,

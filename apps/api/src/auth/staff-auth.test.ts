@@ -9,6 +9,7 @@ import {
   verifyOtpHmac,
 } from "./otp-crypto.js";
 import { AuthServiceError, StaffAuthService } from "./staff-auth.service.js";
+import { createEmailSender, E2eMemoryEmailSender } from "./email-sender.js";
 import { createApp } from "../app.js";
 import { loadApiConfig } from "../config/env.js";
 import { STAFF_SESSION_COOKIE_NAME } from "../middleware/staff-auth.middleware.js";
@@ -271,5 +272,118 @@ test("HTTP auth sets HttpOnly host-only cookie, enforces CSRF Origin, and checks
     assert.equal(forbiddenRes.status, 403);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("E2eMemoryEmailSender refuses production, non-local DB, or non-test flags and never logs or calls Resend", async () => {
+  const safeConfig = loadApiConfig({
+    NODE_ENV: "test",
+    PROTOTYPE_DATA_MODE: "dummy",
+    PAYMENT_MODE: "test_only",
+    AI_PROVIDER: "dummy",
+    SUPABASE_DB_URL: "postgres://postgres:pw@127.0.0.1:5433/restaurant_test",
+  });
+
+  // 1. Refuses production environment
+  assert.throws(
+    () =>
+      createEmailSender(
+        { ...safeConfig, environment: "production" as unknown as typeof safeConfig.environment },
+        { ENABLE_E2E_OTP_CAPTURE: "true" }
+      ),
+    /Refusing to enable E2E OTP capture/
+  );
+
+  // 2. Refuses prototype or development environment
+  assert.throws(
+    () =>
+      createEmailSender(
+        { ...safeConfig, environment: "prototype" },
+        { ENABLE_E2E_OTP_CAPTURE: "true" }
+      ),
+    /Refusing to enable E2E OTP capture/
+  );
+
+  // 3. Refuses Supabase / non-local / non-test DB URL
+  assert.throws(
+    () =>
+      createEmailSender(
+        { ...safeConfig, supabaseDbUrl: "postgres://u:p@db.abc.supabase.co:5432/postgres" },
+        { ENABLE_E2E_OTP_CAPTURE: "true" }
+      ),
+    /Refusing to enable E2E OTP capture/
+  );
+  assert.throws(
+    () =>
+      createEmailSender(
+        { ...safeConfig, supabaseDbUrl: "postgres://u:p@127.0.0.1:5432/prod_db" },
+        { ENABLE_E2E_OTP_CAPTURE: "true" }
+      ),
+    /Refusing to enable E2E OTP capture/
+  );
+  assert.throws(
+    () =>
+      createEmailSender(
+        { ...safeConfig, supabaseDbUrl: undefined, supabaseDirectUrl: undefined },
+        { ENABLE_E2E_OTP_CAPTURE: "true" }
+      ),
+    /Refusing to enable E2E OTP capture/
+  );
+
+  // 4. Refuses non-test_only paymentMode or non-dummy aiProvider
+  assert.throws(
+    () =>
+      createEmailSender(
+        { ...safeConfig, paymentMode: "gateway" },
+        { ENABLE_E2E_OTP_CAPTURE: "true" }
+      ),
+    /Refusing to enable E2E OTP capture/
+  );
+  assert.throws(
+    () =>
+      createEmailSender(
+        { ...safeConfig, aiProvider: "sarvam" },
+        { ENABLE_E2E_OTP_CAPTURE: "true" }
+      ),
+    /Refusing to enable E2E OTP capture/
+  );
+
+  // 5. When enabled safely, captures in memory without calling fetch (Resend) or console logs
+  const sender = createEmailSender(safeConfig, { ENABLE_E2E_OTP_CAPTURE: "true" });
+  assert.ok(sender instanceof E2eMemoryEmailSender);
+
+  const originalFetch = globalThis.fetch;
+  const originalLog = console.log;
+  const originalInfo = console.info;
+  const originalWarn = console.warn;
+  const originalError = console.error;
+  const logs: string[] = [];
+  let fetchCalled = false;
+
+  globalThis.fetch = (async () => {
+    fetchCalled = true;
+    throw new Error("fetch must not be called");
+  }) as typeof fetch;
+  console.log = (...args: unknown[]) => logs.push(args.map(String).join(" "));
+  console.info = (...args: unknown[]) => logs.push(args.map(String).join(" "));
+  console.warn = (...args: unknown[]) => logs.push(args.map(String).join(" "));
+  console.error = (...args: unknown[]) => logs.push(args.map(String).join(" "));
+
+  try {
+    await sender.sendStaffOtpEmail({
+      to: "waiter@demo-bistro.test",
+      displayName: "E2E Waiter",
+      code: "654321",
+      expiresMinutes: 10,
+    });
+    assert.equal(fetchCalled, false);
+    assert.equal(sender.getLatestCode("waiter@demo-bistro.test"), "654321");
+    assert.equal(logs.some((l) => l.includes("654321")), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.log = originalLog;
+    console.info = originalInfo;
+    console.warn = originalWarn;
+    console.error = originalError;
   }
 });
