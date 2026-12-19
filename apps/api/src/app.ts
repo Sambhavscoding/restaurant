@@ -26,6 +26,7 @@ import { createKitchenRouter } from "./modules/kitchen/kitchen.routes.js";
 import { BillingService } from "./modules/billing/billing.service.js";
 import { createBillingRouter } from "./modules/billing/billing.routes.js";
 import {
+  DisabledPaymentGatewayAdapter,
   TestPaymentSimulatorAdapter,
   type PaymentGatewayAdapter,
 } from "./modules/payments/payment-gateway.adapter.js";
@@ -266,6 +267,8 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
     );
     app.use(createLoyaltyRouter(config, deps.pool, loyaltyService));
 
+    const isSimulatorActive =
+      config.paymentMode === "test_only" && (config.environment as string) !== "production";
     const paymentGateway =
       deps.paymentGateway ??
       (config.razorpayKeyId && config.razorpayKeySecret && config.razorpayWebhookSecret
@@ -276,7 +279,9 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
             flowMode: config.razorpayFlowMode,
             paymentMode: config.paymentMode,
           })
-        : new TestPaymentSimulatorAdapter(config.paymentMode));
+        : isSimulatorActive
+          ? new TestPaymentSimulatorAdapter(config.paymentMode, undefined, config.environment)
+          : new DisabledPaymentGatewayAdapter());
     const paymentsService = new PaymentsService(
       deps.pool,
       paymentGateway,
@@ -297,7 +302,12 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
         },
       }
     );
-    app.use(createPaymentsRouter(deps.pool, paymentsService));
+    app.use(
+      createPaymentsRouter(deps.pool, paymentsService, {
+        paymentMode: config.paymentMode,
+        isSimulatorActive,
+      })
+    );
   }
 
   // 404 handler

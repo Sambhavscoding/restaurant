@@ -5,23 +5,28 @@ import { createApp } from "./app.js";
 import { loadApiConfig } from "./config/env.js";
 import type { HealthResponse, PrototypeStatusResponse } from "@restaurant/shared";
 
-test("loadApiConfig rejects silent production environment", () => {
+test("loadApiConfig rejects silent production environment and test_only in production", () => {
   assert.throws(() => loadApiConfig({ NODE_ENV: "production" }), /Unsupported APP_ENV/);
+  assert.throws(
+    () => loadApiConfig({ NODE_ENV: "production", PAYMENT_MODE: "test_only" }),
+    /Refusing to start in production with PAYMENT_MODE="test_only"/
+  );
 });
 
-test("loadApiConfig rejects non-dummy data or live payment modes", () => {
+test("loadApiConfig defaults missing or unknown PAYMENT_MODE to disabled and allows gateway", () => {
   assert.throws(
     () => loadApiConfig({ NODE_ENV: "development", PROTOTYPE_DATA_MODE: "live" }),
     /Unsupported PROTOTYPE_DATA_MODE/
   );
-  assert.throws(
-    () => loadApiConfig({ NODE_ENV: "development", PAYMENT_MODE: "live" }),
-    /Unsupported PAYMENT_MODE/
-  );
+  assert.equal(loadApiConfig({ NODE_ENV: "development" }).paymentMode, "disabled");
+  assert.equal(loadApiConfig({ NODE_ENV: "development", PAYMENT_MODE: "live" }).paymentMode, "disabled");
+  assert.equal(loadApiConfig({ NODE_ENV: "development", PAYMENT_MODE: "typo" }).paymentMode, "disabled");
+  assert.equal(loadApiConfig({ NODE_ENV: "development", PAYMENT_MODE: "gateway" }).paymentMode, "gateway");
+  assert.equal(loadApiConfig({ NODE_ENV: "development", PAYMENT_MODE: "test_only" }).paymentMode, "test_only");
 });
 
 test("GET /health and /api/health return ok without querying Supabase", async () => {
-  const config = loadApiConfig({ NODE_ENV: "test", PORT: "4001" });
+  const config = loadApiConfig({ NODE_ENV: "test", PORT: "4001", PAYMENT_MODE: "test_only" });
   const app = createApp(config);
   const server = app.listen(0, "127.0.0.1");
 

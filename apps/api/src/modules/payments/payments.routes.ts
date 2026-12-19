@@ -4,6 +4,7 @@ import {
   API_PATHS,
   type ApiErrorResponse,
   type CreateOnlinePaymentRequest,
+  type PaymentMode,
   type VerifyCashPaymentRequest,
 } from "@restaurant/shared";
 import {
@@ -64,11 +65,19 @@ function runMiddleware(
   });
 }
 
+export interface PaymentsRouterOptions {
+  paymentMode?: PaymentMode;
+  isSimulatorActive?: boolean;
+}
+
 export function createPaymentsRouter(
   pool: Pick<Pool, "connect" | "query">,
-  paymentsService: PaymentsService
+  paymentsService: PaymentsService,
+  options: PaymentsRouterOptions = {}
 ): Router {
   const router = Router();
+  const paymentMode = options.paymentMode ?? "disabled";
+  const isSimulatorActive = options.isSimulatorActive === true && paymentMode === "test_only";
   const guestAuth = requireGuestAuth(pool);
   const staffAuth = requireStaffAuth(pool);
   const adminOnly = requireRole("admin");
@@ -117,6 +126,15 @@ export function createPaymentsRouter(
     API_PATHS.PAYMENTS_ONLINE,
     async (req: Request, res: Response, next: NextFunction) => {
       try {
+        if (paymentMode === "disabled") {
+          res.status(403).json({
+            error: {
+              code: "ONLINE_PAYMENT_DISABLED",
+              message: "Online payments are disabled in this payment mode.",
+            },
+          } satisfies ApiErrorResponse);
+          return;
+        }
         const cookies = parseCookies(req.headers.cookie);
         const body = (req.body ?? {}) as Partial<CreateOnlinePaymentRequest>;
 
@@ -190,6 +208,7 @@ export function createPaymentsRouter(
       try {
         const cookies = parseCookies(req.headers.cookie);
         let restaurantId: string | undefined;
+        let isAdminCaller = false;
 
         if (cookies[STAFF_SESSION_COOKIE_NAME]) {
           const ok = await runMiddleware(staffAuth, req, res);
@@ -197,6 +216,7 @@ export function createPaymentsRouter(
           const okRole = await runMiddleware(adminOnly, req, res);
           if (!okRole || !req.staffSession) return;
           restaurantId = req.staffSession.restaurantId;
+          isAdminCaller = true;
         } else if (cookies[GUEST_SESSION_COOKIE_NAME]) {
           const ok = await runMiddleware(guestAuth, req, res);
           if (!ok || !req.guestSession) return;
@@ -209,10 +229,32 @@ export function createPaymentsRouter(
         }
 
         const body = (req.body ?? {}) as { simulatedOutcome?: "succeeded" | "failed" | "expired" };
+        if (body.simulatedOutcome !== undefined) {
+          if (!isAdminCaller) {
+            res.status(403).json({
+              error: {
+                code: "SIMULATED_OUTCOME_FORBIDDEN",
+                message: "Guests cannot supply simulatedOutcome.",
+              },
+            } satisfies ApiErrorResponse);
+            return;
+          }
+          if (!isSimulatorActive) {
+            res.status(403).json({
+              error: {
+                code: "SIMULATOR_DISABLED",
+                message: "Payment simulator is disabled in this mode.",
+              },
+            } satisfies ApiErrorResponse);
+            return;
+          }
+        }
+
         const attempt = await paymentsService.reconcileAttempt({
           restaurantId,
           attemptId: String(req.params.attemptId ?? ""),
           simulatedOutcome: body.simulatedOutcome,
+          allowSimulation: isSimulatorActive && isAdminCaller,
         });
         res.json({ attempt });
       } catch (err) {

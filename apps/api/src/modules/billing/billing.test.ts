@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { createApp } from "../../app.js";
 import { loadApiConfig } from "../../config/env.js";
 import { STAFF_SESSION_COOKIE_NAME } from "../../middleware/staff-auth.middleware.js";
+import { GUEST_SESSION_COOKIE_NAME } from "../../middleware/guest-auth.middleware.js";
 import { BillingService } from "./billing.service.js";
 import {
   TEST_SIMULATOR_WEBHOOK_SECRET,
@@ -502,6 +503,7 @@ test("BillingService & PaymentsService enforce full-bill payments, pending locks
     restaurantId: REST_ID,
     attemptId: attempt1.id,
     simulatedOutcome: "failed",
+    allowSimulation: true,
   });
   assert.equal(failedAttempt.status, "failed");
 
@@ -694,5 +696,132 @@ test("Billing HTTP routes enforce admin-only report & cash verification", async 
     assert.equal(body.report.notice, "external refunds not included");
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("Payment simulator lock blocks guest simulatedOutcome and non-test_only modes", async () => {
+  const { pool } = createBillingMemoryPool();
+  const mockPool = {
+    ...pool,
+    query: async (sql: string, params?: unknown[]) => {
+      if (sql.includes("lookup_staff_session_by_token_hash")) {
+        return {
+          rows: [
+            {
+              session_id: "sess-admin",
+              restaurant_id: REST_ID,
+              staff_id: ADMIN_ID,
+              email: "admin@bistro.test",
+              display_name: "Admin",
+              role: "admin",
+              is_active: true,
+              expires_at: new Date(Date.now() + 3600_000),
+              revoked_at: null,
+            },
+          ],
+        };
+      }
+      if (sql.includes("lookup_guest_session_by_token_hash")) {
+        return {
+          rows: [
+            {
+              restaurant_id: REST_ID,
+              table_session_id: SESSION_1,
+              table_id: TABLE_1,
+              table_number: "T1",
+              session_status: "active",
+              primary_diner_id: null,
+              controller_revoked_at: null,
+            },
+          ],
+        };
+      }
+      return pool.query(sql, params);
+    },
+  };
+
+  // 1. In test_only mode, guest cannot supply simulatedOutcome (403)
+  const testConfig = loadApiConfig({
+    NODE_ENV: "test",
+    PROTOTYPE_DATA_MODE: "dummy",
+    PAYMENT_MODE: "test_only",
+  });
+  const testApp = createApp(testConfig, { pool: mockPool as never });
+  const testServer = testApp.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => testServer.once("listening", resolve));
+  const testBaseUrl = `http://127.0.0.1:${(testServer.address() as AddressInfo).port}`;
+
+  try {
+    const guestRes = await fetch(`${testBaseUrl}/api/payments/att-any/reconcile`, {
+      method: "POST",
+      headers: {
+        Cookie: `${GUEST_SESSION_COOKIE_NAME}=gtok`,
+        "Content-Type": "application/json",
+        "X-Requested-With": "fetch",
+      },
+      body: JSON.stringify({ simulatedOutcome: "succeeded" }),
+    });
+    assert.equal(guestRes.status, 403);
+    const guestBody = (await guestRes.json()) as { error: { code: string } };
+    assert.equal(guestBody.error.code, "SIMULATED_OUTCOME_FORBIDDEN");
+  } finally {
+    await new Promise<void>((resolve) => testServer.close(() => resolve()));
+  }
+
+  // 2. In gateway mode, admin simulatedOutcome is refused (403)
+  const gwConfig = loadApiConfig({
+    NODE_ENV: "test",
+    PROTOTYPE_DATA_MODE: "dummy",
+    PAYMENT_MODE: "gateway",
+  });
+  const gwApp = createApp(gwConfig, { pool: mockPool as never });
+  const gwServer = gwApp.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => gwServer.once("listening", resolve));
+  const gwBaseUrl = `http://127.0.0.1:${(gwServer.address() as AddressInfo).port}`;
+
+  try {
+    const adminSimRes = await fetch(`${gwBaseUrl}/api/payments/att-any/reconcile`, {
+      method: "POST",
+      headers: {
+        Cookie: `${STAFF_SESSION_COOKIE_NAME}=stok`,
+        "Content-Type": "application/json",
+        "X-Requested-With": "fetch",
+      },
+      body: JSON.stringify({ simulatedOutcome: "succeeded" }),
+    });
+    assert.equal(adminSimRes.status, 403);
+    const adminSimBody = (await adminSimRes.json()) as { error: { code: string } };
+    assert.equal(adminSimBody.error.code, "SIMULATOR_DISABLED");
+  } finally {
+    await new Promise<void>((resolve) => gwServer.close(() => resolve()));
+  }
+
+  // 3. In disabled (missing/unknown) mode, online payment creation is refused (403)
+  const disabledConfig = loadApiConfig({
+    NODE_ENV: "test",
+    PROTOTYPE_DATA_MODE: "dummy",
+    PAYMENT_MODE: "unknown_value",
+  });
+  assert.equal(disabledConfig.paymentMode, "disabled");
+  const disabledApp = createApp(disabledConfig, { pool: mockPool as never });
+  const disabledServer = disabledApp.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => disabledServer.once("listening", resolve));
+  const disabledBaseUrl = `http://127.0.0.1:${(disabledServer.address() as AddressInfo).port}`;
+
+  try {
+    const onlineRes = await fetch(`${disabledBaseUrl}/api/payments/online`, {
+      method: "POST",
+      headers: {
+        Cookie: `${GUEST_SESSION_COOKIE_NAME}=gtok`,
+        "Content-Type": "application/json",
+        "X-Requested-With": "fetch",
+      },
+      body: JSON.stringify({ method: "upi", amountPaise: 10000, idempotencyKey: "k-dis-1" }),
+    });
+    assert.equal(onlineRes.status, 403);
+    const onlineBody = (await onlineRes.json()) as { error: { code: string } };
+    assert.equal(onlineBody.error.code, "ONLINE_PAYMENT_DISABLED");
+  } finally {
+    await new Promise<void>((resolve) => disabledServer.close(() => resolve()));
   }
 });

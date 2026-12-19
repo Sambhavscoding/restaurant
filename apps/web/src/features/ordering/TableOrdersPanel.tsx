@@ -6,10 +6,13 @@ import {
   API_PATHS,
   type BillDto,
   type OrderDto,
+  type PaymentMode,
+  type PrototypeStatusResponse,
   type ServiceRequestDto,
   type ServiceRequestType,
 } from "@restaurant/shared";
 import { ConnectionStatusBanner } from "@/components/ConnectionStatusBanner";
+import { getWebEnvConfig } from "@/lib/env";
 import { useRealtime } from "@/lib/realtime/useRealtime";
 
 const REQUEST_LABELS: Array<{ type: ServiceRequestType; label: string }> = [
@@ -39,15 +42,28 @@ export function TableOrdersPanel() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [serverPaymentMode, setServerPaymentMode] = useState<PaymentMode | null>(null);
+  const [serverEnv, setServerEnv] = useState<string | null>(null);
+  const webPaymentMode = getWebEnvConfig().paymentMode;
+  const isSimulatorActive =
+    webPaymentMode === "test_only" &&
+    serverPaymentMode === "test_only" &&
+    serverEnv !== "production";
 
   const loadData = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [ordRes, reqRes, billRes] = await Promise.all([
+      const [ordRes, reqRes, billRes, statusRes] = await Promise.all([
         fetch(API_PATHS.ORDERS_GUEST, { credentials: "include", cache: "no-store" }),
         fetch(API_PATHS.SERVICE_REQUESTS_GUEST, { credentials: "include", cache: "no-store" }),
         fetch(API_PATHS.BILLING_GUEST, { credentials: "include", cache: "no-store" }),
+        fetch(API_PATHS.PROTOTYPE_STATUS, { cache: "no-store" }),
       ]);
+      if (statusRes.ok) {
+        const sData = (await statusRes.json()) as PrototypeStatusResponse;
+        setServerPaymentMode(sData.paymentMode);
+        setServerEnv(sData.environment);
+      }
       const ordData = await ordRes.json();
       if (!ordRes.ok) {
         throw new Error(ordData?.error?.message ?? "Controller session required.");
@@ -312,22 +328,26 @@ export function TableOrdersPanel() {
                 >
                   Pay Cash
                 </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  data-testid="pay-upi-btn"
-                  onClick={() => void handleStartOnlinePayment("upi")}
-                >
-                  Pay via UPI (Test)
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  data-testid="pay-card-btn"
-                  onClick={() => void handleStartOnlinePayment("card")}
-                >
-                  Pay via Card (Test)
-                </button>
+                {isSimulatorActive && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      data-testid="pay-upi-btn"
+                      onClick={() => void handleStartOnlinePayment("upi")}
+                    >
+                      Pay via UPI (Test)
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      data-testid="pay-card-btn"
+                      onClick={() => void handleStartOnlinePayment("card")}
+                    >
+                      Pay via Card (Test)
+                    </button>
+                  </>
+                )}
               </div>
             )}
 

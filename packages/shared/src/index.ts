@@ -889,6 +889,8 @@ export interface CreateStaffMemberRequest {
   role: StaffRole;
 }
 
+export type PaymentMode = "test_only" | "gateway" | "disabled";
+
 export interface HealthResponse {
   status: "ok";
   service: "restaurant-api";
@@ -897,7 +899,7 @@ export interface HealthResponse {
   databaseQueried: false;
   prototype: {
     dataMode: "dummy";
-    paymentMode: "test_only";
+    paymentMode: PaymentMode;
     environment: AppEnvironment;
   };
 }
@@ -907,7 +909,7 @@ export interface PrototypeStatusResponse {
   version: string;
   environment: AppEnvironment;
   dataMode: "dummy";
-  paymentMode: "test_only";
+  paymentMode: PaymentMode;
   notices: string[];
   gates: {
     paymentGateway: "open_owner_approval";
