@@ -404,3 +404,41 @@ export async function getDbPaymentAttemptsForBill(
     }));
   });
 }
+
+export interface DbTableState {
+  status: string;
+  activeSessionId: string | null;
+  activeJoinCode: string | null;
+  closedSessionCount: number;
+}
+
+export async function getDbTableState(tableId: string): Promise<DbTableState | null> {
+  return queryE2eDb(async (client) => {
+    const tRes = await client.query<{ status: string }>(
+      `SELECT status FROM tables WHERE id = $1`,
+      [tableId]
+    );
+    const tbl = tRes.rows[0];
+    if (!tbl) return null;
+
+    const sRes = await client.query<{
+      id: string;
+      join_code: string;
+      status: string;
+    }>(
+      `SELECT id, join_code, status
+       FROM table_sessions
+       WHERE table_id = $1`,
+      [tableId]
+    );
+    const active = sRes.rows.find((r) => r.status === "active") ?? null;
+    const closedCount = sRes.rows.filter((r) => r.status === "closed").length;
+
+    return {
+      status: tbl.status,
+      activeSessionId: active?.id ?? null,
+      activeJoinCode: active?.join_code ?? null,
+      closedSessionCount: closedCount,
+    };
+  });
+}
