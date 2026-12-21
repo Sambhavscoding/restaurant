@@ -14,7 +14,9 @@ import type { ConsumedWsTicket, WsTicketsService } from "../modules/ws-tickets/w
 const DEFAULT_AUTH_TIMEOUT_MS = 5_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000;
 const DEFAULT_RECHECK_INTERVAL_MS = 5 * 60_000;
+const DEFAULT_MAX_CONCURRENT_PER_IP = 20;
 const MAX_TIMEOUT_MS = 2_147_483_647;
+export const WS_MAX_PAYLOAD_BYTES = 4096;
 
 export const WS_CLOSE_CODES = {
   HEARTBEAT_TIMEOUT: 4000,
@@ -27,6 +29,7 @@ export interface RealtimeHubOptions {
   authTimeoutMs?: number;
   heartbeatIntervalMs?: number;
   recheckIntervalMs?: number;
+  maxConcurrentPerIp?: number;
 }
 
 interface AuthenticatedClient {
@@ -54,10 +57,12 @@ export class RealtimeHub {
   private readonly wss: WebSocketServer;
   private readonly clients = new Set<AuthenticatedClient>();
   private readonly pendingAuthTimers = new Set<ReturnType<typeof setTimeout>>();
+  private readonly activeConnectionsByIp = new Map<string, number>();
   private readonly allowedOrigin: string;
   private readonly authTimeoutMs: number;
   private readonly heartbeatIntervalMs: number;
   private readonly recheckIntervalMs: number;
+  private readonly maxConcurrentPerIp: number;
   private heartbeatTimer?: ReturnType<typeof setInterval>;
   private recheckTimer?: ReturnType<typeof setInterval>;
   private lastVersion = 0;
@@ -73,8 +78,9 @@ export class RealtimeHub {
     this.authTimeoutMs = options.authTimeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS;
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
     this.recheckIntervalMs = options.recheckIntervalMs ?? DEFAULT_RECHECK_INTERVAL_MS;
-    this.wss = new WebSocketServer({ noServer: true });
-    this.wss.on("connection", (ws) => this.handleConnection(ws));
+    this.maxConcurrentPerIp = options.maxConcurrentPerIp ?? DEFAULT_MAX_CONCURRENT_PER_IP;
+    this.wss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD_BYTES });
+    this.wss.on("connection", (ws, req) => this.handleConnection(ws, req));
   }
 
   attach(server: HttpServer): void {
@@ -95,6 +101,12 @@ export class RealtimeHub {
     }
   }
 
+  private getClientIp(req?: IncomingMessage): string {
+    const forwarded = req?.headers["x-forwarded-for"];
+    const first = Array.isArray(forwarded) ? forwarded[0] : forwarded?.split(",")[0];
+    return (first?.trim() || req?.socket?.remoteAddress || "unknown").slice(0, 128);
+  }
+
   private handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
     const originHeader = req.headers.origin;
     if (!originHeader || normalizeOrigin(originHeader) !== this.allowedOrigin) {
@@ -110,14 +122,26 @@ export class RealtimeHub {
       return;
     }
 
+    const clientIp = this.getClientIp(req);
+    const currentCount = this.activeConnectionsByIp.get(clientIp) ?? 0;
+    if (currentCount >= this.maxConcurrentPerIp) {
+      socket.write("HTTP/1.1 429 Too Many Requests\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+
     // Any ?ticket=... query param in URL is strictly ignored; auth uses first-message only.
     this.wss.handleUpgrade(req, socket, head, (ws) => {
       this.wss.emit("connection", ws, req);
     });
   }
 
-  private handleConnection(ws: WebSocket): void {
+  private handleConnection(ws: WebSocket, req?: IncomingMessage): void {
+    const clientIp = this.getClientIp(req);
+    this.activeConnectionsByIp.set(clientIp, (this.activeConnectionsByIp.get(clientIp) ?? 0) + 1);
+
     let authenticated = false;
+    let authenticating = false;
     let clientRecord: AuthenticatedClient | undefined;
 
     const authTimer = setTimeout(() => {
@@ -138,7 +162,8 @@ export class RealtimeHub {
     };
 
     ws.on("message", (raw) => {
-      if (authenticated) return;
+      if (authenticated || authenticating) return;
+      authenticating = true;
 
       let parsed: WsClientMessage | undefined;
       try {
@@ -174,6 +199,11 @@ export class RealtimeHub {
       });
     });
 
+    ws.on("error", () => {
+      clearAuthTimer();
+      // ws emits WS_ERR_UNSUPPORTED_MESSAGE_LENGTH (maxPayload) and protocol errors before closing.
+    });
+
     ws.on("pong", () => {
       if (clientRecord) {
         clientRecord.missedPongs = 0;
@@ -182,6 +212,12 @@ export class RealtimeHub {
 
     ws.on("close", () => {
       clearAuthTimer();
+      const nextCount = (this.activeConnectionsByIp.get(clientIp) ?? 1) - 1;
+      if (nextCount <= 0) {
+        this.activeConnectionsByIp.delete(clientIp);
+      } else {
+        this.activeConnectionsByIp.set(clientIp, nextCount);
+      }
       if (clientRecord) {
         if (clientRecord.expiryTimer) {
           clearTimeout(clientRecord.expiryTimer);
