@@ -1,11 +1,12 @@
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
 import cors from "cors";
 import type { Pool } from "pg";
-import type { ApiErrorResponse } from "@restaurant/shared";
+import { API_PATHS, type ApiErrorResponse } from "@restaurant/shared";
 import type { ApiConfig } from "./config/env.js";
 import { createHealthRouter } from "./modules/health/health.routes.js";
 import { createPrototypeRouter } from "./modules/prototype/prototype.routes.js";
 import { createCsrfMiddleware } from "./middleware/csrf.js";
+import { createApiRateLimiters } from "./middleware/rate-limit.js";
 import { createEmailSender, E2eMemoryEmailSender, type EmailSender } from "./auth/email-sender.js";
 import {
   StaffAuthService,
@@ -119,6 +120,22 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
   );
   app.use(createCsrfMiddleware(config.frontendOrigin));
 
+  const rateLimitHashSecret =
+    config.otpHmacSecret ?? "rate-limit-fallback-secret-test-only";
+  const rateLimiters = createApiRateLimiters({ hashSecret: rateLimitHashSecret });
+  app.use(rateLimiters.global);
+  app.post(
+    API_PATHS.STAFF_AUTH_REQUEST_OTP,
+    rateLimiters.staffRequestOtpIp,
+    rateLimiters.staffRequestOtpEmail
+  );
+  app.post(API_PATHS.STAFF_AUTH_VERIFY_OTP, rateLimiters.staffVerifyOtpIp);
+  app.post(API_PATHS.LOYALTY_OTP_REQUEST, rateLimiters.loyaltyOtpIp);
+  app.post(API_PATHS.LOYALTY_OTP_VERIFY, rateLimiters.loyaltyOtpIp);
+  app.get(API_PATHS.GUEST_JOIN_INFO, rateLimiters.guestJoinIp);
+  app.post(API_PATHS.GUEST_JOIN, rateLimiters.guestJoinIp);
+  app.post(API_PATHS.PAYMENTS_WEBHOOK, rateLimiters.paymentsWebhookIp);
+
   // Health & prototype status (never queries database)
   app.use(createHealthRouter(config));
   app.use(createPrototypeRouter(config));
@@ -169,7 +186,15 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
       sarvamImportDocAi,
       sarvamImportChat.sendChatCompletion
     );
-    app.use(createMenuImportRouter(deps.pool, menuImportService));
+    app.use(
+      createMenuImportRouter(deps.pool, menuImportService, {
+        uploadLimiters: [
+          rateLimiters.menuImportUploadConcurrency,
+          rateLimiters.menuImportUploadIp,
+          rateLimiters.menuImportUploadRestaurant,
+        ],
+      })
+    );
 
     const kitchenService = new KitchenService(deps.pool, deps.kitchenEvents);
     app.use(createKitchenRouter(deps.pool, kitchenService));
