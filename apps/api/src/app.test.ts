@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { createApp } from "./app.js";
 import { loadApiConfig } from "./config/env.js";
@@ -58,4 +60,47 @@ test("GET /health and /api/health return ok without querying Supabase", async ()
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test("SEC-01: API helmet headers and apps/web/vercel.json security headers are configured", async () => {
+  const config = loadApiConfig({ NODE_ENV: "test", PORT: "4002", PAYMENT_MODE: "test_only" });
+  const app = createApp(config);
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve, reject) => {
+    server.once("listening", () => resolve());
+    server.once("error", reject);
+  });
+
+  try {
+    const { port } = server.address() as AddressInfo;
+    const res = await fetch(`http://127.0.0.1:${port}/health`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(res.headers.get("x-powered-by"), null);
+    assert.equal(res.headers.get("content-security-policy"), "default-src 'none'");
+    assert.match(res.headers.get("strict-transport-security") ?? "", /max-age=15552000/);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  const vercelPath = path.resolve(process.cwd(), "../web/vercel.json");
+  const raw = await fs.readFile(vercelPath, "utf8");
+  const vercel = JSON.parse(raw) as {
+    headers?: Array<{ source: string; headers: Array<{ key: string; value: string }> }>;
+  };
+  const globalBlock = vercel.headers?.find((h) => h.source === "/(.*)");
+  assert.ok(globalBlock, "vercel.json must define headers for /(.*)");
+  const headerMap = new Map(globalBlock.headers.map((h) => [h.key, h.value]));
+  assert.equal(headerMap.get("X-Frame-Options"), "DENY");
+  assert.equal(headerMap.get("X-Content-Type-Options"), "nosniff");
+  assert.equal(headerMap.get("Referrer-Policy"), "strict-origin-when-cross-origin");
+  assert.equal(
+    headerMap.get("Permissions-Policy"),
+    "camera=(), microphone=(), geolocation=()"
+  );
+  assert.equal(headerMap.get("Strict-Transport-Security"), "max-age=31536000");
+  assert.match(
+    headerMap.get("Content-Security-Policy-Report-Only") ?? "",
+    /default-src 'self'.*frame-ancestors 'none'/
+  );
 });

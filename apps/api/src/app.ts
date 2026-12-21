@@ -1,5 +1,6 @@
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
 import cors from "cors";
+import helmet from "helmet";
 import type { Pool } from "pg";
 import { API_PATHS, type ApiErrorResponse } from "@restaurant/shared";
 import type { ApiConfig } from "./config/env.js";
@@ -102,6 +103,21 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
 
   app.disable("x-powered-by");
   app.set("trust proxy", 1);
+
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        useDefaults: false,
+        directives: {
+          defaultSrc: ["'none'"],
+        },
+      },
+      hsts: {
+        maxAge: 15_552_000,
+        includeSubDomains: true,
+      },
+    })
+  );
 
   app.use(
     cors({
