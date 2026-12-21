@@ -818,6 +818,7 @@ export class LoyaltyService {
 
   async submitRating(params: {
     restaurantId: string;
+    tableSessionId: string;
     billId: string;
     score: number;
     privateFeedback?: string;
@@ -835,15 +836,16 @@ export class LoyaltyService {
              rated_at = now(),
              updated_at = now()
          WHERE id = $1
+           AND table_session_id = $4
            AND rating_score IS NULL
          RETURNING rating_score`,
-        [params.billId, score, params.privateFeedback?.trim() || null]
+        [params.billId, score, params.privateFeedback?.trim() || null, params.tableSessionId]
       );
 
       if (!upd.rows[0]) {
         const cur = await client.query<{ rating_score: number | null }>(
-          `SELECT rating_score FROM bills WHERE id = $1 LIMIT 1`,
-          [params.billId]
+          `SELECT rating_score FROM bills WHERE id = $1 AND table_session_id = $2 LIMIT 1`,
+          [params.billId, params.tableSessionId]
         );
         if (!cur.rows[0]) {
           throw new LoyaltyServiceError("BILL_NOT_FOUND", "Bill not found.", 404);

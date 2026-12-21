@@ -396,6 +396,7 @@ test(
           // One rating per bill
           const rateRes = await loyaltyService.submitRating({
             restaurantId: RESTAURANT_ID,
+            tableSessionId: session1Id,
             billId: bill1Id,
             score: 5,
             privateFeedback: "Awesome",
@@ -405,6 +406,7 @@ test(
             () =>
               loyaltyService.submitRating({
                 restaurantId: RESTAURANT_ID,
+                tableSessionId: session1Id,
                 billId: bill1Id,
                 score: 2,
               }),
