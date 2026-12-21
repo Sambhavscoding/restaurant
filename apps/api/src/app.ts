@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -8,6 +9,7 @@ import { createHealthRouter } from "./modules/health/health.routes.js";
 import { createPrototypeRouter } from "./modules/prototype/prototype.routes.js";
 import { createCsrfMiddleware } from "./middleware/csrf.js";
 import { createApiRateLimiters } from "./middleware/rate-limit.js";
+import { configureSecurityLogSecret, logSecurityEvent } from "./security/security-log.js";
 import { createEmailSender, E2eMemoryEmailSender, type EmailSender } from "./auth/email-sender.js";
 import {
   StaffAuthService,
@@ -104,6 +106,35 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
   app.disable("x-powered-by");
   app.set("trust proxy", 1);
 
+  if (config.logHashSecret) {
+    configureSecurityLogSecret(config.logHashSecret);
+  }
+
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const reqWithId = req as Request & { requestId?: string };
+    reqWithId.requestId = crypto.randomUUID();
+    res.setHeader("X-Request-Id", reqWithId.requestId);
+    res.on("finish", () => {
+      if (res.statusCode === 401 || res.statusCode === 403) {
+        logSecurityEvent({
+          event: res.statusCode === 401 ? "access_denied_401" : "access_denied_403",
+          requestId: reqWithId.requestId,
+          ip: req.ip || "unknown",
+          actorType: req.staffSession
+            ? "staff"
+            : req.guestSession
+              ? "guest"
+              : "anonymous",
+          actorId: req.staffSession?.staffId ?? req.guestSession?.tableSessionId,
+          restaurantId: req.staffSession?.restaurantId ?? req.guestSession?.restaurantId,
+          route: `${req.method} ${req.path}`,
+          outcome: `http_${res.statusCode}`,
+        });
+      }
+    });
+    next();
+  });
+
   app.use(
     helmet({
       contentSecurityPolicy: {
@@ -138,7 +169,21 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
 
   const rateLimitHashSecret =
     config.otpHmacSecret ?? "rate-limit-fallback-secret-test-only";
-  const rateLimiters = createApiRateLimiters({ hashSecret: rateLimitHashSecret });
+  const rateLimiters = createApiRateLimiters({
+    hashSecret: rateLimitHashSecret,
+    onRateLimited: (req, routeLabel) => {
+      logSecurityEvent({
+        event: "rate_limited",
+        requestId: (req as Request & { requestId?: string }).requestId,
+        ip: req.ip || "unknown",
+        actorType: req.staffSession ? "staff" : req.guestSession ? "guest" : "anonymous",
+        actorId: req.staffSession?.staffId ?? req.guestSession?.tableSessionId,
+        restaurantId: req.staffSession?.restaurantId ?? req.guestSession?.restaurantId,
+        route: `${req.method} ${req.path} (${routeLabel})`,
+        outcome: "http_429",
+      });
+    },
+  });
   app.use(rateLimiters.global);
   app.post(
     API_PATHS.STAFF_AUTH_REQUEST_OTP,

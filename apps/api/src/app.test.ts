@@ -16,15 +16,16 @@ test("loadApiConfig rejects silent production environment and test_only in produ
 });
 
 test("loadApiConfig defaults missing or unknown PAYMENT_MODE to disabled and allows gateway", () => {
+  const base = { NODE_ENV: "development", LOG_HASH_SECRET: "dev-log-hash-secret" };
   assert.throws(
-    () => loadApiConfig({ NODE_ENV: "development", PROTOTYPE_DATA_MODE: "live" }),
+    () => loadApiConfig({ ...base, PROTOTYPE_DATA_MODE: "live" }),
     /Unsupported PROTOTYPE_DATA_MODE/
   );
-  assert.equal(loadApiConfig({ NODE_ENV: "development" }).paymentMode, "disabled");
-  assert.equal(loadApiConfig({ NODE_ENV: "development", PAYMENT_MODE: "live" }).paymentMode, "disabled");
-  assert.equal(loadApiConfig({ NODE_ENV: "development", PAYMENT_MODE: "typo" }).paymentMode, "disabled");
-  assert.equal(loadApiConfig({ NODE_ENV: "development", PAYMENT_MODE: "gateway" }).paymentMode, "gateway");
-  assert.equal(loadApiConfig({ NODE_ENV: "development", PAYMENT_MODE: "test_only" }).paymentMode, "test_only");
+  assert.equal(loadApiConfig({ ...base }).paymentMode, "disabled");
+  assert.equal(loadApiConfig({ ...base, PAYMENT_MODE: "live" }).paymentMode, "disabled");
+  assert.equal(loadApiConfig({ ...base, PAYMENT_MODE: "typo" }).paymentMode, "disabled");
+  assert.equal(loadApiConfig({ ...base, PAYMENT_MODE: "gateway" }).paymentMode, "gateway");
+  assert.equal(loadApiConfig({ ...base, PAYMENT_MODE: "test_only" }).paymentMode, "test_only");
 });
 
 test("GET /health and /api/health return ok without querying Supabase", async () => {
