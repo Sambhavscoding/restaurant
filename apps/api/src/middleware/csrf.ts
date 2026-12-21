@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import type { ApiErrorResponse } from "@restaurant/shared";
+import { logSecurityEvent } from "../security/security-log.js";
 
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
@@ -19,6 +20,13 @@ export function createCsrfMiddleware(frontendOrigin: string) {
     const origin = req.headers.origin;
     if (origin) {
       if (origin !== expectedOrigin) {
+        logSecurityEvent({
+          event: "csrf_rejected",
+          requestId: (req as Request & { requestId?: string }).requestId,
+          ip: req.ip || "unknown",
+          route: `${req.method} ${req.path}`,
+          outcome: "origin_mismatch",
+        });
         const body: ApiErrorResponse = {
           error: {
             code: "CSRF_ORIGIN_MISMATCH",
@@ -35,6 +43,13 @@ export function createCsrfMiddleware(frontendOrigin: string) {
     // If a cookie is present without an Origin header (e.g. non-fetch form POST),
     // require an explicit X-Requested-With header that HTML forms cannot send.
     if (req.headers.cookie && req.headers["x-requested-with"] !== "fetch") {
+      logSecurityEvent({
+        event: "csrf_rejected",
+        requestId: (req as Request & { requestId?: string }).requestId,
+        ip: req.ip || "unknown",
+        route: `${req.method} ${req.path}`,
+        outcome: "missing_header",
+      });
       const body: ApiErrorResponse = {
         error: {
           code: "CSRF_HEADER_REQUIRED",

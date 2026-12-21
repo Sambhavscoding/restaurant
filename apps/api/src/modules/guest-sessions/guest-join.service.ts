@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 import type { GuestJoinInfoResponse, GuestJoinResponse, GuestSessionDto } from "@restaurant/shared";
 import { withTenantTransaction } from "../../db/tenant-context.js";
+import { logSecurityEvent } from "../../security/security-log.js";
 import {
   generateOpaqueToken,
   GuestCryptoError,
@@ -376,6 +377,14 @@ export class GuestJoinService {
 
     if ("error" in outcome) {
       if (lockedAlertTriggered && this.events.onTableJoinLocked) {
+        logSecurityEvent({
+          event: "guest_table_locked",
+          ip: input.ip,
+          actorType: "guest",
+          restaurantId,
+          route: "POST /api/guest/join",
+          outcome: "table_join_locked",
+        });
         await this.events.onTableJoinLocked({
           restaurantId,
           tableId: qrRow.table_id,

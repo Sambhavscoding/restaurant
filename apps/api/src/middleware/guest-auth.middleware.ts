@@ -3,6 +3,7 @@ import type { Pool } from "pg";
 import type { ApiErrorResponse, GuestSessionDto } from "@restaurant/shared";
 import { parseCookies } from "./staff-auth.middleware.js";
 import { hashOpaqueToken } from "../modules/guest-sessions/guest-crypto.js";
+import { logSecurityEvent } from "../security/security-log.js";
 
 export const GUEST_SESSION_COOKIE_NAME = "ro_guest_session";
 export const GUEST_DEVICE_COOKIE_NAME = "ro_device_id";
@@ -45,6 +46,15 @@ export function requireGuestAuth(pool: Pick<Pool, "query">) {
       );
       const row = lookup.rows[0];
       if (!row || row.session_status !== "active") {
+        logSecurityEvent({
+          event: "session_invalid_or_revoked",
+          requestId: (req as Request & { requestId?: string }).requestId,
+          ip: req.ip || "unknown",
+          actorType: "guest",
+          ...(row ? { actorId: row.table_session_id, restaurantId: row.restaurant_id } : {}),
+          route: `${req.method} ${req.path}`,
+          outcome: !row ? "not_found" : "session_closed",
+        });
         const body: ApiErrorResponse = {
           error: {
             code: "GUEST_SESSION_EXPIRED",
@@ -56,6 +66,16 @@ export function requireGuestAuth(pool: Pick<Pool, "query">) {
       }
 
       if (row.controller_revoked_at !== null) {
+        logSecurityEvent({
+          event: "session_invalid_or_revoked",
+          requestId: (req as Request & { requestId?: string }).requestId,
+          ip: req.ip || "unknown",
+          actorType: "guest",
+          actorId: row.table_session_id,
+          restaurantId: row.restaurant_id,
+          route: `${req.method} ${req.path}`,
+          outcome: "controller_revoked",
+        });
         const body: ApiErrorResponse = {
           error: {
             code: "CONTROLLER_TRANSFERRED",

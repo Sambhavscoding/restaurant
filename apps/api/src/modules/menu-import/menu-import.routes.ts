@@ -7,6 +7,7 @@ import {
   type PublishMenuImportRequest,
 } from "@restaurant/shared";
 import { requireRole, requireStaffAuth } from "../../middleware/staff-auth.middleware.js";
+import { logSecurityEvent } from "../../security/security-log.js";
 import { MenuServiceError } from "../menu/menu.service.js";
 import {
   MENU_IMPORT_MAX_FILE_BYTES,
@@ -77,6 +78,16 @@ export function createMenuImportRouter(
     (req: Request, res: Response, next: NextFunction) => {
       upload.single("file")(req, res, (err) => {
         if (err) {
+          logSecurityEvent({
+            event: "upload_rejected",
+            requestId: (req as Request & { requestId?: string }).requestId,
+            ip: req.ip || "unknown",
+            actorType: "staff",
+            actorId: req.staffSession?.staffId,
+            restaurantId: req.staffSession?.restaurantId,
+            route: `${req.method} ${req.path}`,
+            outcome: err instanceof multer.MulterError ? err.code : "upload_error",
+          });
           handleImportError(err, res, next);
           return;
         }

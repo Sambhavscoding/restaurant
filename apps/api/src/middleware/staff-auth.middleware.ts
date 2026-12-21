@@ -3,6 +3,7 @@ import type { Pool } from "pg";
 import type { ApiErrorResponse, StaffRole, StaffSessionDto } from "@restaurant/shared";
 import { hashToken } from "../auth/otp-crypto.js";
 import { withTenantTransaction } from "../db/tenant-context.js";
+import { logSecurityEvent } from "../security/security-log.js";
 
 export const STAFF_SESSION_COOKIE_NAME = "ro_staff_session";
 
@@ -82,6 +83,15 @@ export function requireStaffAuth(pool: Pick<Pool, "query">) {
         row.revoked_at !== null ||
         new Date(row.expires_at).getTime() <= Date.now()
       ) {
+        logSecurityEvent({
+          event: "session_invalid_or_revoked",
+          requestId: (req as Request & { requestId?: string }).requestId,
+          ip: req.ip || "unknown",
+          actorType: "staff",
+          ...(row ? { actorId: row.staff_id, restaurantId: row.restaurant_id } : {}),
+          route: `${req.method} ${req.path}`,
+          outcome: !row ? "not_found" : !row.is_active ? "inactive" : row.revoked_at ? "revoked" : "expired",
+        });
         unauthorized(res, "Session expired or revoked.");
         return;
       }
