@@ -13,7 +13,7 @@ import { hmacOtp } from "../auth/otp-crypto.js";
 import { OrderServiceError, OrdersService } from "../modules/orders/orders.service.js";
 import { ServiceRequestsService } from "../modules/service-requests/service-requests.service.js";
 import { BillingService } from "../modules/billing/billing.service.js";
-import { PaymentsService } from "../modules/payments/payments.service.js";
+import { PaymentsService, PaymentsServiceError } from "../modules/payments/payments.service.js";
 import { TestPaymentSimulatorAdapter } from "../modules/payments/payment-gateway.adapter.js";
 import { AiOrderingService } from "../modules/ai-ordering/ai-ordering.service.js";
 import { DummyBenchmarkAiAdapter } from "../modules/ai-ordering/ai-adapter.js";
@@ -1319,6 +1319,155 @@ test(
             ),
             false
           );
+        }
+      );
+
+      await t.test(
+        "14) Cross-table & cross-restaurant guest ownership checks against real Postgres (SEC-02, SEC-03, recordOfferOutcome)",
+        async () => {
+          const restOtherId = "99999999-9999-4999-8999-999999999901";
+          const dinerAId = "99999999-9999-4999-8999-999999999902";
+          const dinerBId = "99999999-9999-4999-8999-999999999903";
+          const sessAId = "99999999-9999-4999-8999-999999999904";
+          const sessBId = "99999999-9999-4999-8999-999999999905";
+          const billAId = "99999999-9999-4999-8999-999999999906";
+          const attemptAId = "99999999-9999-4999-8999-999999999907";
+
+          const adm = await createAdminClient(TEST_DB_URL!);
+          try {
+            await adm.query(
+              `INSERT INTO restaurants (id, slug, name) VALUES ($1, 'other-ownership-rest', 'Other Rest')`,
+              [restOtherId]
+            );
+          } finally {
+            await adm.end();
+          }
+
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            await client.query(
+              `INSERT INTO primary_diners (id, restaurant_id, phone_hash, phone_last4)
+               VALUES ($1, $3, 'hash-own-a', '1111'), ($2, $3, 'hash-own-b', '2222')`,
+              [dinerAId, dinerBId, RESTAURANT_ID]
+            );
+            await client.query(
+              `INSERT INTO table_sessions (id, restaurant_id, table_id, join_code, primary_diner_id, status)
+               VALUES ($1, $3, $4, '1111', $5, 'closed'), ($2, $3, $4, '2222', $6, 'closed')`,
+              [sessAId, sessBId, RESTAURANT_ID, TABLE_3_ID, dinerAId, dinerBId]
+            );
+            await client.query(
+              `INSERT INTO bills (id, restaurant_id, table_session_id, status, subtotal_paise, tax_paise, total_paise)
+               VALUES ($1, $2, $3, 'open', 10000, 500, 10500)`,
+              [billAId, RESTAURANT_ID, sessAId]
+            );
+            await client.query(
+              `INSERT INTO payment_attempts (id, restaurant_id, bill_id, method, amount_paise, status, provider, provider_payment_id, idempotency_key)
+               VALUES ($1, $2, $3, 'upi', 10500, 'pending', 'test_simulator', 'prov-own-a', 'own-idem-a')`,
+              [attemptAId, RESTAURANT_ID, billAId]
+            );
+          });
+
+          const billingSvc = new BillingService(apiPool);
+          const paymentsSvc = new PaymentsService(
+            apiPool,
+            new TestPaymentSimulatorAdapter("test_only"),
+            billingSvc
+          );
+          const loySvc = new LoyaltyService(
+            apiPool,
+            NOOP_EMAIL_SENDER,
+            "test-otp-secret",
+            "test-phone-secret"
+          );
+
+          // SEC-02: reconcileAttempt
+          const ownAtt = await paymentsSvc.reconcileAttempt({
+            restaurantId: RESTAURANT_ID,
+            tableSessionId: sessAId,
+            attemptId: attemptAId,
+          });
+          assert.equal(ownAtt.id, attemptAId);
+          await assert.rejects(
+            () =>
+              paymentsSvc.reconcileAttempt({
+                restaurantId: RESTAURANT_ID,
+                tableSessionId: sessBId,
+                attemptId: attemptAId,
+              }),
+            (err: unknown) => err instanceof PaymentsServiceError && err.statusCode === 404
+          );
+          await assert.rejects(
+            () =>
+              paymentsSvc.reconcileAttempt({
+                restaurantId: restOtherId,
+                tableSessionId: sessAId,
+                attemptId: attemptAId,
+              }),
+            (err: unknown) => err instanceof PaymentsServiceError && err.statusCode === 404
+          );
+          // Admin tenant-wide access preserved
+          const adminAtt = await paymentsSvc.reconcileAttempt({
+            restaurantId: RESTAURANT_ID,
+            attemptId: attemptAId,
+          });
+          assert.equal(adminAtt.id, attemptAId);
+
+          // SEC-03: submitRating
+          await assert.rejects(
+            () =>
+              loySvc.submitRating({
+                restaurantId: RESTAURANT_ID,
+                tableSessionId: sessBId,
+                billId: billAId,
+                score: 1,
+              }),
+            (err: unknown) => err instanceof LoyaltyServiceError && err.statusCode === 404
+          );
+          await assert.rejects(
+            () =>
+              loySvc.submitRating({
+                restaurantId: restOtherId,
+                tableSessionId: sessAId,
+                billId: billAId,
+                score: 1,
+              }),
+            (err: unknown) => err instanceof LoyaltyServiceError && err.statusCode === 404
+          );
+          const rated = await loySvc.submitRating({
+            restaurantId: RESTAURANT_ID,
+            tableSessionId: sessAId,
+            billId: billAId,
+            score: 5,
+          });
+          assert.equal(rated.score, 5);
+
+          // Ownership Sweep: recordOfferOutcome
+          await assert.rejects(
+            () =>
+              loySvc.recordOfferOutcome({
+                restaurantId: RESTAURANT_ID,
+                primaryDinerId: dinerBId,
+                billId: billAId,
+                outcome: "declined",
+              }),
+            (err: unknown) => err instanceof LoyaltyServiceError && err.statusCode === 404
+          );
+          await assert.rejects(
+            () =>
+              loySvc.recordOfferOutcome({
+                restaurantId: restOtherId,
+                primaryDinerId: dinerAId,
+                billId: billAId,
+                outcome: "declined",
+              }),
+            (err: unknown) => err instanceof LoyaltyServiceError && err.statusCode === 404
+          );
+          const offerOk = await loySvc.recordOfferOutcome({
+            restaurantId: RESTAURANT_ID,
+            primaryDinerId: dinerAId,
+            billId: billAId,
+            outcome: "accepted",
+          });
+          assert.equal(offerOk.outcome, "accepted");
         }
       );
     } finally {
