@@ -185,14 +185,23 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
     },
   });
   app.use(rateLimiters.global);
+  app.use(rateLimiters.globalSession);
   app.post(
     API_PATHS.STAFF_AUTH_REQUEST_OTP,
     rateLimiters.staffRequestOtpIp,
     rateLimiters.staffRequestOtpEmail
   );
   app.post(API_PATHS.STAFF_AUTH_VERIFY_OTP, rateLimiters.staffVerifyOtpIp);
-  app.post(API_PATHS.LOYALTY_OTP_REQUEST, rateLimiters.loyaltyOtpIp);
-  app.post(API_PATHS.LOYALTY_OTP_VERIFY, rateLimiters.loyaltyOtpIp);
+  app.post(
+    API_PATHS.LOYALTY_OTP_REQUEST,
+    rateLimiters.loyaltyOtpIp,
+    rateLimiters.loyaltyOtpPhone
+  );
+  app.post(
+    API_PATHS.LOYALTY_OTP_VERIFY,
+    rateLimiters.loyaltyOtpIp,
+    rateLimiters.loyaltyOtpPhone
+  );
   app.get(API_PATHS.GUEST_JOIN_INFO, rateLimiters.guestJoinIp);
   app.post(API_PATHS.GUEST_JOIN, rateLimiters.guestJoinIp);
   app.post(API_PATHS.PAYMENTS_WEBHOOK, rateLimiters.paymentsWebhookIp);

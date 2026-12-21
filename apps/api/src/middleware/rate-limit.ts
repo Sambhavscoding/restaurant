@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import type { NextFunction, Request, Response, RequestHandler } from "express";
 import { rateLimit } from "express-rate-limit";
 import type { ApiErrorResponse } from "@restaurant/shared";
+import { parseCookies, STAFF_SESSION_COOKIE_NAME } from "./staff-auth.middleware.js";
+import { GUEST_SESSION_COOKIE_NAME } from "./guest-auth.middleware.js";
 
 const FIFTEEN_MIN_MS = 15 * 60 * 1000;
 const ONE_HOUR_MS = 60 * 60 * 1000;
@@ -9,6 +11,27 @@ const ONE_MIN_MS = 60 * 1000;
 
 export function hashRateLimitKey(value: string, secret: string): string {
   return crypto.createHmac("sha256", secret).update(value).digest("hex");
+}
+
+function getSessionCookieValue(req: Request): string | null {
+  const cookies = parseCookies(req.headers.cookie);
+  const staff = cookies[STAFF_SESSION_COOKIE_NAME];
+  if (staff && staff.length >= 16) return `staff:${staff}`;
+  const guest = cookies[GUEST_SESSION_COOKIE_NAME];
+  if (guest && guest.length >= 16) return `guest:${guest}`;
+  return null;
+}
+
+function normalizePhoneKey(rawPhone: unknown): string {
+  if (typeof rawPhone !== "string") return "";
+  let digits = rawPhone.replace(/\D/g, "");
+  if (digits.length === 11 && digits.startsWith("0")) {
+    digits = digits.slice(1);
+  }
+  if (digits.length === 10 && /^[6-9]\d{9}$/.test(digits)) {
+    digits = `91${digits}`;
+  }
+  return digits;
 }
 
 function sendRateLimitError(
@@ -63,10 +86,12 @@ function makeLimiter(opts: {
 
 export interface ApiRateLimiters {
   global: RequestHandler;
+  globalSession: RequestHandler;
   staffRequestOtpIp: RequestHandler;
   staffRequestOtpEmail: RequestHandler;
   staffVerifyOtpIp: RequestHandler;
   loyaltyOtpIp: RequestHandler;
+  loyaltyOtpPhone: RequestHandler;
   guestJoinIp: RequestHandler;
   paymentsWebhookIp: RequestHandler;
   menuImportUploadIp: RequestHandler;
@@ -112,10 +137,29 @@ export function createApiRateLimiters(options: RateLimitSetOptions): ApiRateLimi
   return {
     global: makeLimiter({
       windowMs: FIFTEEN_MIN_MS,
-      limit: 600,
+      limit: 3000,
       routeLabel: "global",
       keyGenerator: ipKey,
-      skip: (req) => req.path === "/health" || req.path === "/api/health",
+      skip: (req) =>
+        req.path === "/health" ||
+        req.path === "/api/health" ||
+        getSessionCookieValue(req) !== null,
+      onRateLimited: cb,
+    }),
+    globalSession: makeLimiter({
+      windowMs: FIFTEEN_MIN_MS,
+      limit: 600,
+      routeLabel: "global_session",
+      keyGenerator: (req) => {
+        const cookieVal = getSessionCookieValue(req);
+        return cookieVal
+          ? `sess:${hashRateLimitKey(cookieVal, secret)}`
+          : `ip:${ipKey(req)}`;
+      },
+      skip: (req) =>
+        req.path === "/health" ||
+        req.path === "/api/health" ||
+        getSessionCookieValue(req) === null,
       onRateLimited: cb,
     }),
     staffRequestOtpIp: makeLimiter({
@@ -140,21 +184,33 @@ export function createApiRateLimiters(options: RateLimitSetOptions): ApiRateLimi
     }),
     staffVerifyOtpIp: makeLimiter({
       windowMs: FIFTEEN_MIN_MS,
-      limit: 10,
+      limit: 30,
       routeLabel: "staff_verify_otp_ip",
       keyGenerator: ipKey,
       onRateLimited: cb,
     }),
     loyaltyOtpIp: makeLimiter({
       windowMs: FIFTEEN_MIN_MS,
-      limit: 5,
+      limit: 30,
       routeLabel: "loyalty_otp_ip",
       keyGenerator: ipKey,
       onRateLimited: cb,
     }),
+    loyaltyOtpPhone: makeLimiter({
+      windowMs: FIFTEEN_MIN_MS,
+      limit: 5,
+      routeLabel: "loyalty_otp_phone",
+      keyGenerator: (req) => {
+        const phone = normalizePhoneKey(req.body?.phone);
+        return phone
+          ? `phone:${hashRateLimitKey(phone, secret)}`
+          : `ip:${ipKey(req)}`;
+      },
+      onRateLimited: cb,
+    }),
     guestJoinIp: makeLimiter({
       windowMs: FIFTEEN_MIN_MS,
-      limit: 120,
+      limit: 400,
       routeLabel: "guest_join_ip",
       keyGenerator: ipKey,
       onRateLimited: cb,
