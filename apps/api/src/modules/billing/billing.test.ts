@@ -76,10 +76,16 @@ function createBillingMemoryPool() {
   const bills = new Map<string, BillMem>();
   const attempts = new Map<string, AttemptMem>();
   const webhookEvents = new Set<string>();
+  let currentTenant = REST_ID;
   let seq = 0;
 
   const client = {
     query: async (sql: string, params?: unknown[]) => {
+      if (sql.includes("set_config('app.current_restaurant_id'")) {
+        currentTenant = String(params?.[0] ?? "");
+        return { rows: [] };
+      }
+
       if (sql.includes("FROM table_sessions ts") && sql.includes("WHERE ts.id = $1")) {
         const sid = String(params?.[0] ?? "");
         const s = sessions.get(sid);
@@ -279,10 +285,22 @@ function createBillingMemoryPool() {
         return { rows: [{ id: `wh-${++seq}` }] };
       }
 
+      if (sql.includes("FROM payment_attempts pa") && sql.includes("JOIN bills b")) {
+        const [attemptId, tableSessionId] = params as [string, string];
+        const a = attempts.get(attemptId);
+        if (!a || a.restaurant_id !== currentTenant) return { rows: [] };
+        const b = bills.get(a.bill_id);
+        if (!b || b.restaurant_id !== currentTenant || b.table_session_id !== tableSessionId) {
+          return { rows: [] };
+        }
+        return { rows: [a] };
+      }
+
       if (sql.includes("SELECT * FROM payment_attempts WHERE id = $1 FOR UPDATE")) {
         const id = String(params?.[0] ?? "");
         const a = attempts.get(id);
-        return { rows: a ? [a] : [] };
+        if (!a || a.restaurant_id !== currentTenant) return { rows: [] };
+        return { rows: [a] };
       }
 
       if (sql.includes("UPDATE payment_attempts") && sql.includes("status = 'succeeded'")) {
@@ -823,5 +841,151 @@ test("Payment simulator lock blocks guest simulatedOutcome and non-test_only mod
     assert.equal(onlineBody.error.code, "ONLINE_PAYMENT_DISABLED");
   } finally {
     await new Promise<void>((resolve) => disabledServer.close(() => resolve()));
+  }
+});
+
+test("SEC-02: guest reconcileAttempt enforces table_session_id ownership (returns 404 for non-owners)", async () => {
+  const REST_OTHER = "99999999-9999-4999-8999-999999999999";
+  const { pool } = createBillingMemoryPool();
+  const billingService = new BillingService(pool as never);
+  const gateway = new TestPaymentSimulatorAdapter("test_only", TEST_SIMULATOR_WEBHOOK_SECRET);
+  const paymentsService = new PaymentsService(pool as never, gateway, billingService);
+
+  await billingService.recalculateAndGetBill(REST_ID, SESSION_1);
+  const attempt1 = await paymentsService.createOnlineAttempt({
+    restaurantId: REST_ID,
+    tableSessionId: SESSION_1,
+    method: "upi",
+    amountPaise: 31500,
+    idempotencyKey: "k-own-1",
+  });
+
+  const mockPool = {
+    ...pool,
+    query: async (sql: string, params?: unknown[]) => {
+      if (sql.includes("lookup_staff_session_by_token_hash")) {
+        return {
+          rows: [
+            {
+              session_id: "sess-admin",
+              restaurant_id: REST_ID,
+              staff_id: ADMIN_ID,
+              email: "admin@bistro.test",
+              display_name: "Admin",
+              role: "admin",
+              is_active: true,
+              expires_at: new Date(Date.now() + 3600_000),
+              revoked_at: null,
+            },
+          ],
+        };
+      }
+      if (sql.includes("lookup_guest_session_by_token_hash")) {
+        const tok = String(params?.[0] ?? "");
+        const crypto = await import("node:crypto");
+        const hash = (t: string) => crypto.createHash("sha256").update(t).digest("hex");
+        if (tok === hash("owner-tok")) {
+          return {
+            rows: [
+              {
+                restaurant_id: REST_ID,
+                table_session_id: SESSION_1,
+                table_id: TABLE_1,
+                table_number: "T1",
+                session_status: "active",
+                primary_diner_id: null,
+                controller_revoked_at: null,
+              },
+            ],
+          };
+        }
+        if (tok === hash("other-table-tok")) {
+          return {
+            rows: [
+              {
+                restaurant_id: REST_ID,
+                table_session_id: SESSION_2,
+                table_id: TABLE_2,
+                table_number: "T2",
+                session_status: "active",
+                primary_diner_id: null,
+                controller_revoked_at: null,
+              },
+            ],
+          };
+        }
+        if (tok === hash("other-rest-tok")) {
+          return {
+            rows: [
+              {
+                restaurant_id: REST_OTHER,
+                table_session_id: "88888888-8888-4888-8888-888888888888",
+                table_id: "77777777-7777-4777-8777-777777777777",
+                table_number: "T1",
+                session_status: "active",
+                primary_diner_id: null,
+                controller_revoked_at: null,
+              },
+            ],
+          };
+        }
+        return { rows: [] };
+      }
+      return pool.query(sql, params);
+    },
+  };
+
+  const config = loadApiConfig({
+    NODE_ENV: "test",
+    PROTOTYPE_DATA_MODE: "dummy",
+    PAYMENT_MODE: "test_only",
+  });
+  const app = createApp(config, { pool: mockPool as never });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    // (a) Owner guest session succeeds
+    const ownerRes = await fetch(`${baseUrl}/api/payments/${attempt1.id}/reconcile`, {
+      method: "POST",
+      headers: {
+        Cookie: `${GUEST_SESSION_COOKIE_NAME}=owner-tok`,
+        "X-Requested-With": "fetch",
+      },
+    });
+    assert.equal(ownerRes.status, 200);
+
+    // (b) Guest from another table in the same restaurant gets 404
+    const otherTableRes = await fetch(`${baseUrl}/api/payments/${attempt1.id}/reconcile`, {
+      method: "POST",
+      headers: {
+        Cookie: `${GUEST_SESSION_COOKIE_NAME}=other-table-tok`,
+        "X-Requested-With": "fetch",
+      },
+    });
+    assert.equal(otherTableRes.status, 404);
+
+    // (c) Guest from another restaurant gets 404
+    const otherRestRes = await fetch(`${baseUrl}/api/payments/${attempt1.id}/reconcile`, {
+      method: "POST",
+      headers: {
+        Cookie: `${GUEST_SESSION_COOKIE_NAME}=other-rest-tok`,
+        "X-Requested-With": "fetch",
+      },
+    });
+    assert.equal(otherRestRes.status, 404);
+
+    // (d) Admin caller keeps tenant-wide access
+    const adminRes = await fetch(`${baseUrl}/api/payments/${attempt1.id}/reconcile`, {
+      method: "POST",
+      headers: {
+        Cookie: `${STAFF_SESSION_COOKIE_NAME}=admin-tok`,
+        "X-Requested-With": "fetch",
+      },
+    });
+    assert.equal(adminRes.status, 200);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

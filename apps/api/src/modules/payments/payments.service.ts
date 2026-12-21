@@ -652,6 +652,7 @@ export class PaymentsService {
   async reconcileAttempt(params: {
     restaurantId: string;
     attemptId: string;
+    tableSessionId?: string;
     simulatedOutcome?: "succeeded" | "failed" | "expired";
     allowSimulation?: boolean;
   }): Promise<PaymentAttemptDto> {
@@ -663,10 +664,22 @@ export class PaymentsService {
       );
     }
     const result = await withTenantTransaction(this.pool, params.restaurantId, async (client) => {
-      const attemptRes = await client.query<PaymentAttemptRow>(
-        `SELECT * FROM payment_attempts WHERE id = $1 FOR UPDATE`,
-        [params.attemptId]
-      );
+      const attemptRes = params.tableSessionId
+        ? await client.query<PaymentAttemptRow>(
+            `SELECT pa.*
+             FROM payment_attempts pa
+             JOIN bills b
+               ON b.restaurant_id = pa.restaurant_id
+              AND b.id = pa.bill_id
+             WHERE pa.id = $1
+               AND b.table_session_id = $2
+             FOR UPDATE OF pa`,
+            [params.attemptId, params.tableSessionId]
+          )
+        : await client.query<PaymentAttemptRow>(
+            `SELECT * FROM payment_attempts WHERE id = $1 FOR UPDATE`,
+            [params.attemptId]
+          );
       const attempt = attemptRes.rows[0];
       if (!attempt) {
         throw new PaymentsServiceError("ATTEMPT_NOT_FOUND", "Payment attempt not found.", 404);

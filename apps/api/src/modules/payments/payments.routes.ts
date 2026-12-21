@@ -208,6 +208,7 @@ export function createPaymentsRouter(
       try {
         const cookies = parseCookies(req.headers.cookie);
         let restaurantId: string | undefined;
+        let guestTableSessionId: string | undefined;
         let isAdminCaller = false;
 
         if (cookies[STAFF_SESSION_COOKIE_NAME]) {
@@ -221,6 +222,7 @@ export function createPaymentsRouter(
           const ok = await runMiddleware(guestAuth, req, res);
           if (!ok || !req.guestSession) return;
           restaurantId = req.guestSession.restaurantId;
+          guestTableSessionId = req.guestSession.tableSessionId;
         } else {
           res.status(401).json({
             error: { code: "UNAUTHORIZED", message: "Authentication required." },
@@ -253,6 +255,7 @@ export function createPaymentsRouter(
         const attempt = await paymentsService.reconcileAttempt({
           restaurantId,
           attemptId: String(req.params.attemptId ?? ""),
+          ...(guestTableSessionId ? { tableSessionId: guestTableSessionId } : {}),
           simulatedOutcome: body.simulatedOutcome,
           allowSimulation: isSimulatorActive && isAdminCaller,
         });
