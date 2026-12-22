@@ -115,7 +115,9 @@ export function createLoyaltyRouter(
         res.cookie(LOYALTY_SESSION_COOKIE_NAME, sessionToken, {
           httpOnly: true,
           sameSite: "lax",
-          secure: config.environment === "prototype",
+          secure:
+            config.environment === "prototype" ||
+            config.frontendOrigin.startsWith("https://"),
           path: "/",
           maxAge: 2 * 3600 * 1000,
         });
