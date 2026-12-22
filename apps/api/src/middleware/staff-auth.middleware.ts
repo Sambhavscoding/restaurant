@@ -71,12 +71,18 @@ export function requireStaffAuth(pool: Pick<Pool, "query">) {
       }
 
       const tokenHash = hashToken(token);
-      const lookup = await pool.query<SessionLookupRow>(
-        "SELECT * FROM app.lookup_staff_session_by_token_hash($1)",
-        [tokenHash]
-      );
-
-      const row = lookup.rows[0];
+      const cached =
+        req._staffLookupCache && req._staffLookupCache.tokenHash === tokenHash
+          ? req._staffLookupCache
+          : null;
+      const row = cached
+        ? cached.row
+        : (
+            await pool.query<SessionLookupRow>(
+              "SELECT * FROM app.lookup_staff_session_by_token_hash($1)",
+              [tokenHash]
+            )
+          ).rows[0];
       if (
         !row ||
         !row.is_active ||
