@@ -3,6 +3,14 @@ import type { Pool } from "pg";
 import { API_PATHS, type ApiErrorResponse, type RewardTier } from "@restaurant/shared";
 import type { ApiConfig } from "../../config/env.js";
 import { requireGuestAuth } from "../../middleware/guest-auth.middleware.js";
+import { validateBody } from "../../middleware/validate.js";
+import {
+  loyaltyOfferResponseSchema,
+  loyaltyOtpRequestSchema,
+  loyaltyOtpVerifySchema,
+  loyaltyRatingsSchema,
+  loyaltyRedeemSchema,
+} from "../../security/validation-schemas.js";
 import {
   parseCookies,
   requireRole,
@@ -36,6 +44,7 @@ export function createLoyaltyRouter(
   router.post(
     API_PATHS.LOYALTY_OFFER_RESPONSE,
     guestAuth,
+    validateBody(loyaltyOfferResponseSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         if (!req.guestSession?.primaryDinerId) {
@@ -57,6 +66,7 @@ export function createLoyaltyRouter(
 
   router.post(
     API_PATHS.LOYALTY_OTP_REQUEST,
+    validateBody(loyaltyOtpRequestSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as {
@@ -84,6 +94,7 @@ export function createLoyaltyRouter(
 
   router.post(
     API_PATHS.LOYALTY_OTP_VERIFY,
+    validateBody(loyaltyOtpVerifySchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as {
@@ -165,6 +176,7 @@ export function createLoyaltyRouter(
 
   router.post(
     API_PATHS.LOYALTY_REDEEM,
+    validateBody(loyaltyRedeemSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const cookies = parseCookies(req.headers.cookie);
@@ -198,6 +210,7 @@ export function createLoyaltyRouter(
   router.post(
     API_PATHS.LOYALTY_RATINGS,
     guestAuth,
+    validateBody(loyaltyRatingsSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as {

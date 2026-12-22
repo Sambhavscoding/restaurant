@@ -7,6 +7,11 @@ import {
   type PublishMenuImportRequest,
 } from "@restaurant/shared";
 import { requireRole, requireStaffAuth } from "../../middleware/staff-auth.middleware.js";
+import { validateBody, validateParams } from "../../middleware/validate.js";
+import {
+  menuImportJobIdParamsSchema,
+  menuImportPublishSchema,
+} from "../../security/validation-schemas.js";
 import { logSecurityEvent } from "../../security/security-log.js";
 import { MenuServiceError } from "../menu/menu.service.js";
 import {
@@ -140,6 +145,7 @@ export function createMenuImportRouter(
     `${API_PATHS.ADMIN_MENU_IMPORTS}/:jobId/retry`,
     auth,
     adminOnly,
+    validateParams(menuImportJobIdParamsSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const job = await menuImportService.retryImportJob(
@@ -157,6 +163,8 @@ export function createMenuImportRouter(
     `${API_PATHS.ADMIN_MENU_IMPORTS}/:jobId/publish`,
     auth,
     adminOnly,
+    validateParams(menuImportJobIdParamsSchema),
+    validateBody(menuImportPublishSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<PublishMenuImportRequest>;

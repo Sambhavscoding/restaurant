@@ -166,7 +166,7 @@ function createBillingMemoryPool() {
           existing.updated_at = new Date();
           return { rows: [existing] };
         }
-        const id = `bill-${++seq}`;
+        const id = `00000000-0000-4000-8000-${String(++seq).padStart(12, "0")}`;
         const row: BillMem = {
           id,
           restaurant_id,

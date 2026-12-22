@@ -18,6 +18,13 @@ import {
   STAFF_SESSION_COOKIE_NAME,
 } from "../../middleware/staff-auth.middleware.js";
 import { BillingServiceError } from "../billing/billing.service.js";
+import { sendValidationError, validateBody, validateParams } from "../../middleware/validate.js";
+import {
+  billIdParamsSchema,
+  paymentCashIntentSchema,
+  paymentOnlineSchema,
+  paymentVerifyCashSchema,
+} from "../../security/validation-schemas.js";
 import { PaymentsService, PaymentsServiceError } from "./payments.service.js";
 
 function handlePaymentsError(err: unknown, res: Response, next: NextFunction): void {
@@ -87,6 +94,7 @@ export function createPaymentsRouter(
   router.post(
     API_PATHS.PAYMENTS_CASH_INTENT,
     guestAuth,
+    validateBody(paymentCashIntentSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as { idempotencyKey?: string };
@@ -107,6 +115,7 @@ export function createPaymentsRouter(
     `${API_PATHS.PAYMENTS_CASH_COLLECTED}/:billId/cash-collected`,
     staffAuth,
     waiterOrAdmin,
+    validateParams(billIdParamsSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const result = await paymentsService.markCashCollected({
@@ -135,8 +144,14 @@ export function createPaymentsRouter(
           } satisfies ApiErrorResponse);
           return;
         }
+        const parsed = paymentOnlineSchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+          sendValidationError(res, "body", parsed.error.issues);
+          return;
+        }
+        req.body = parsed.data;
         const cookies = parseCookies(req.headers.cookie);
-        const body = (req.body ?? {}) as Partial<CreateOnlinePaymentRequest>;
+        const body = parsed.data as Partial<CreateOnlinePaymentRequest>;
 
         if (cookies[STAFF_SESSION_COOKIE_NAME]) {
           const ok = await runMiddleware(staffAuth, req, res);
@@ -185,6 +200,8 @@ export function createPaymentsRouter(
     `${API_PATHS.BILLING_ADMIN}/:billId/pay-cash`,
     staffAuth,
     adminOnly,
+    validateParams(billIdParamsSchema),
+    validateBody(paymentVerifyCashSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<VerifyCashPaymentRequest>;

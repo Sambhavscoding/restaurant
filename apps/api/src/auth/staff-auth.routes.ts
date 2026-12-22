@@ -7,6 +7,11 @@ import {
   type VerifyStaffOtpRequest,
 } from "@restaurant/shared";
 import type { ApiConfig } from "../config/env.js";
+import { validateBody } from "../middleware/validate.js";
+import {
+  staffRequestOtpSchema,
+  staffVerifyOtpSchema,
+} from "../security/validation-schemas.js";
 import {
   parseCookies,
   requireStaffAuth,
@@ -58,6 +63,7 @@ export function createStaffAuthRouter(
 
   router.post(
     API_PATHS.STAFF_AUTH_REQUEST_OTP,
+    validateBody(staffRequestOtpSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<RequestStaffOtpRequest>;
@@ -76,6 +82,7 @@ export function createStaffAuthRouter(
 
   router.post(
     API_PATHS.STAFF_AUTH_VERIFY_OTP,
+    validateBody(staffVerifyOtpSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<VerifyStaffOtpRequest>;

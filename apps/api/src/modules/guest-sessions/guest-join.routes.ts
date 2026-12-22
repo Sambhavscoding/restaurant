@@ -6,6 +6,11 @@ import {
   type GuestJoinRequest,
 } from "@restaurant/shared";
 import type { ApiConfig } from "../../config/env.js";
+import { validateBody, validateQuery } from "../../middleware/validate.js";
+import {
+  guestJoinInfoQuerySchema,
+  guestJoinSchema,
+} from "../../security/validation-schemas.js";
 import { parseCookies } from "../../middleware/staff-auth.middleware.js";
 import {
   GUEST_DEVICE_COOKIE_NAME,
@@ -53,6 +58,7 @@ export function createGuestJoinRouter(
 
   router.get(
     API_PATHS.GUEST_JOIN_INFO,
+    validateQuery(guestJoinInfoQuerySchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const qrToken = typeof req.query.table === "string" ? req.query.table : "";
@@ -79,6 +85,7 @@ export function createGuestJoinRouter(
 
   router.post(
     API_PATHS.GUEST_JOIN,
+    validateBody(guestJoinSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const cookies = parseCookies(req.headers.cookie);
