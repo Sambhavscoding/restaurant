@@ -826,6 +826,16 @@ export class LoyaltyService {
         return this.loadCardDetails(client, card);
       }
 
+      const ownsBill = await this.isBillOwnedByDiner(
+        client,
+        params.restaurantId,
+        params.billId,
+        card.primary_diner_id
+      );
+      if (!ownsBill) {
+        throw new LoyaltyServiceError("BILL_NOT_FOUND", "Bill not found.", 404);
+      }
+
       if (card.stamp_count < cost) {
         throw new LoyaltyServiceError(
           "INSUFFICIENT_STAMPS",

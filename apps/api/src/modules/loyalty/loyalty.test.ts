@@ -326,6 +326,23 @@ function createLoyaltyMemoryPool() {
         return { rows: [] };
       }
 
+      if (
+        sql.includes("SELECT b.id") &&
+        sql.includes("FROM bills b") &&
+        sql.includes("AND ts.primary_diner_id = $3")
+      ) {
+        const [restaurantId, billId, primaryDinerId] = params as [string, string, string];
+        const b = paidBills.get(billId);
+        if (
+          !b ||
+          b.restaurant_id !== restaurantId ||
+          b.primary_diner_id !== primaryDinerId
+        ) {
+          return { rows: [] };
+        }
+        return { rows: [{ id: b.id }] };
+      }
+
       if (sql.includes("FROM bills b") && sql.includes("JOIN table_sessions ts")) {
         const billId = String(params?.[0] ?? "");
         const b = paidBills.get(billId);
