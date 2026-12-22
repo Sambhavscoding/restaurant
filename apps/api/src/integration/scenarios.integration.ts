@@ -1793,6 +1793,61 @@ test(
           assert.deepEqual(sentEmails, ["owner-loy@example.com"]);
         }
       );
+
+      await t.test(
+        "18) Checking one allergy-held order keeps a second allergy-held order at the same table blocked",
+        async () => {
+          const alTableId = "99999999-9999-4999-8999-999999999930";
+          const alSessId = "99999999-9999-4999-8999-999999999931";
+          const order1Id = "99999999-9999-4999-8999-999999999932";
+          const order2Id = "99999999-9999-4999-8999-999999999933";
+          const assignedWaiterId = await withTenantTransaction(apiPool, RESTAURANT_ID, async (c) => {
+            const r = await c.query<{ assigned_waiter_id: string }>(
+              `SELECT assigned_waiter_id FROM tables WHERE id = $1`,
+              [TABLE_1_ID]
+            );
+            return r.rows[0]!.assigned_waiter_id;
+          });
+
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (c) => {
+            await c.query(
+              `INSERT INTO tables (id, restaurant_id, outlet_id, table_number, qr_token, assigned_waiter_id)
+               VALUES ($1, $2, $3, 'T-AL1', 'qr-al-test-1', $4)`,
+              [alTableId, RESTAURANT_ID, OUTLET_ID, assignedWaiterId]
+            );
+            await c.query(
+              `INSERT INTO table_sessions (id, restaurant_id, table_id, join_code, status, allergy_hold)
+               VALUES ($1, $2, $3, '7777', 'active', true)`,
+              [alSessId, RESTAURANT_ID, alTableId]
+            );
+            await c.query(
+              `INSERT INTO orders (id, restaurant_id, table_session_id, status, allergy_hold, subtotal_paise, tax_paise, total_paise, idempotency_key)
+               VALUES
+                 ($1, $3, $4, 'Allergy check pending', true, 10000, 500, 10500, 'al-idem-1'),
+                 ($2, $3, $4, 'Allergy check pending', true, 10000, 500, 10500, 'al-idem-2')`,
+              [order1Id, order2Id, RESTAURANT_ID, alSessId]
+            );
+          });
+
+          const ordersSvc = new OrdersService(apiPool, new MenuService(apiPool));
+          const checked1 = await ordersSvc.recordAllergyCheckAndAccept(
+            RESTAURANT_ID,
+            assignedWaiterId,
+            order1Id,
+            "waiter"
+          );
+          assert.equal(checked1.status, "Accepted");
+
+          // Second held order MUST remain blocked from acceptOrder
+          await assert.rejects(
+            () => ordersSvc.acceptOrder(RESTAURANT_ID, assignedWaiterId, order2Id),
+            (err: unknown) =>
+              err instanceof OrderServiceError &&
+              err.statusCode === 409 &&
+              err.code === "ALLERGY_CHECK_REQUIRED"
+          );
+        }
+      );
     } finally {
       await apiPool.end();
     }
