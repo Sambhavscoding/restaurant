@@ -237,15 +237,28 @@ export class LoyaltyService {
          SET loyalty_offer_outcome = $2,
              updated_at = now()
          WHERE id = $1
+           AND EXISTS (
+             SELECT 1 FROM table_sessions ts
+             WHERE ts.restaurant_id = bills.restaurant_id
+               AND ts.id = bills.table_session_id
+               AND ts.primary_diner_id = $3
+           )
            AND (loyalty_offer_outcome IS NULL OR loyalty_offer_outcome = 'offered')
          RETURNING loyalty_offer_outcome`,
-        [params.billId, params.outcome]
+        [params.billId, params.outcome, params.primaryDinerId]
       );
 
       if (!upd.rows[0]) {
         const cur = await client.query<{ loyalty_offer_outcome: string | null }>(
-          `SELECT loyalty_offer_outcome FROM bills WHERE id = $1 LIMIT 1`,
-          [params.billId]
+          `SELECT bills.loyalty_offer_outcome
+           FROM bills
+           JOIN table_sessions ts
+             ON ts.restaurant_id = bills.restaurant_id
+            AND ts.id = bills.table_session_id
+           WHERE bills.id = $1
+             AND ts.primary_diner_id = $2
+           LIMIT 1`,
+          [params.billId, params.primaryDinerId]
         );
         if (!cur.rows[0]) {
           throw new LoyaltyServiceError("BILL_NOT_FOUND", "Bill not found.", 404);
@@ -818,6 +831,7 @@ export class LoyaltyService {
 
   async submitRating(params: {
     restaurantId: string;
+    tableSessionId: string;
     billId: string;
     score: number;
     privateFeedback?: string;
@@ -835,15 +849,16 @@ export class LoyaltyService {
              rated_at = now(),
              updated_at = now()
          WHERE id = $1
+           AND table_session_id = $4
            AND rating_score IS NULL
          RETURNING rating_score`,
-        [params.billId, score, params.privateFeedback?.trim() || null]
+        [params.billId, score, params.privateFeedback?.trim() || null, params.tableSessionId]
       );
 
       if (!upd.rows[0]) {
         const cur = await client.query<{ rating_score: number | null }>(
-          `SELECT rating_score FROM bills WHERE id = $1 LIMIT 1`,
-          [params.billId]
+          `SELECT rating_score FROM bills WHERE id = $1 AND table_session_id = $2 LIMIT 1`,
+          [params.billId, params.tableSessionId]
         );
         if (!cur.rows[0]) {
           throw new LoyaltyServiceError("BILL_NOT_FOUND", "Bill not found.", 404);

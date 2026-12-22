@@ -1,5 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import type { AddressInfo } from "node:net";
+import { createApp } from "../../app.js";
+import { loadApiConfig } from "../../config/env.js";
+import { GUEST_SESSION_COOKIE_NAME } from "../../middleware/guest-auth.middleware.js";
 import {
   hasActiveMarketingConsent,
   LoyaltyService,
@@ -7,6 +12,8 @@ import {
 } from "./loyalty.service.js";
 
 const REST_ID = "11111111-1111-4111-8111-111111111111";
+const SESSION_1 = "22221111-2222-4222-8222-222222222221";
+const SESSION_2 = "22222222-2222-4222-8222-222222222222";
 const DINER_1 = "dddd1111-dddd-4ddd-8ddd-dddddddddddd";
 const BILL_1 = "bbbb1111-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
 const BILL_2 = "bbbb2222-bbbb-4bbb-8bbb-bbbbbbbbbbb2";
@@ -59,16 +66,33 @@ function createLoyaltyMemoryPool() {
     idempotency_key: string;
     redeemed_at: Date;
   }> = [];
-  const paidBills = new Map<string, { id: string; status: string; primary_diner_id: string | null }>([
-    [BILL_1, { id: BILL_1, status: "paid", primary_diner_id: DINER_1 }],
-    [BILL_2, { id: BILL_2, status: "paid", primary_diner_id: DINER_1 }],
+  const paidBills = new Map<
+    string,
+    { id: string; restaurant_id: string; table_session_id: string; status: string; primary_diner_id: string | null }
+  >([
+    [BILL_1, { id: BILL_1, restaurant_id: REST_ID, table_session_id: SESSION_1, status: "paid", primary_diner_id: DINER_1 }],
+    [BILL_2, { id: BILL_2, restaurant_id: REST_ID, table_session_id: SESSION_2, status: "paid", primary_diner_id: DINER_1 }],
   ]);
+  let currentTenant = REST_ID;
   let seq = 0;
 
   const client = {
     query: async (sql: string, params?: unknown[]) => {
+      if (sql.includes("set_config('app.current_restaurant_id'")) {
+        currentTenant = String(params?.[0] ?? "");
+        return { rows: [] };
+      }
+
       if (sql.includes("UPDATE bills") && sql.includes("SET loyalty_offer_outcome =")) {
-        const [billId, outcome] = params as [string, string];
+        const [billId, outcome, primaryDinerId] = params as [string, string, string];
+        const bill = paidBills.get(billId);
+        if (
+          !bill ||
+          bill.restaurant_id !== currentTenant ||
+          bill.primary_diner_id !== primaryDinerId
+        ) {
+          return { rows: [] };
+        }
         const existing = offers.get(billId);
         if (!existing || existing.outcome === "offered") {
           offers.set(billId, { bill_id: billId, outcome });
@@ -76,21 +100,52 @@ function createLoyaltyMemoryPool() {
         }
         return { rows: [] };
       }
-      if (sql.includes("SELECT loyalty_offer_outcome FROM bills")) {
-        const billId = String(params?.[0] ?? "");
-        if (!paidBills.has(billId)) return { rows: [] };
+      if (
+        sql.includes("loyalty_offer_outcome") &&
+        sql.includes("FROM bills") &&
+        sql.includes("WHERE bills.id = $1")
+      ) {
+        const [billId, primaryDinerId] = params as [string, string];
+        const bill = paidBills.get(billId);
+        if (
+          !bill ||
+          bill.restaurant_id !== currentTenant ||
+          bill.primary_diner_id !== primaryDinerId
+        ) {
+          return { rows: [] };
+        }
         return { rows: [{ loyalty_offer_outcome: offers.get(billId)?.outcome ?? null }] };
       }
 
       if (sql.includes("UPDATE bills") && sql.includes("SET rating_score =")) {
-        const [billId, score, feedback] = params as [string, number, string | null];
-        if (!paidBills.has(billId) || ratings.has(billId)) return { rows: [] };
+        const [billId, score, feedback, tableSessionId] = params as [
+          string,
+          number,
+          string | null,
+          string,
+        ];
+        const bill = paidBills.get(billId);
+        if (
+          !bill ||
+          bill.restaurant_id !== currentTenant ||
+          bill.table_session_id !== tableSessionId ||
+          ratings.has(billId)
+        ) {
+          return { rows: [] };
+        }
         ratings.set(billId, { score, privateFeedback: feedback });
         return { rows: [{ rating_score: score }] };
       }
       if (sql.includes("SELECT rating_score FROM bills")) {
-        const billId = String(params?.[0] ?? "");
-        if (!paidBills.has(billId)) return { rows: [] };
+        const [billId, tableSessionId] = params as [string, string];
+        const bill = paidBills.get(billId);
+        if (
+          !bill ||
+          bill.restaurant_id !== currentTenant ||
+          bill.table_session_id !== tableSessionId
+        ) {
+          return { rows: [] };
+        }
         return { rows: [{ rating_score: ratings.get(billId)?.score ?? null }] };
       }
 
@@ -511,6 +566,7 @@ test("LoyaltyService handles offer decline -> later-visit email OTP enroll, dail
   // 4b. One rating per bill: idempotent repeat succeeds, conflicting score throws 409
   const rate1 = await service.submitRating({
     restaurantId: REST_ID,
+    tableSessionId: SESSION_1,
     billId: BILL_1,
     score: 5,
     privateFeedback: "Great service!",
@@ -520,6 +576,7 @@ test("LoyaltyService handles offer decline -> later-visit email OTP enroll, dail
 
   const rateRepeat = await service.submitRating({
     restaurantId: REST_ID,
+    tableSessionId: SESSION_1,
     billId: BILL_1,
     score: 5,
   });
@@ -529,6 +586,7 @@ test("LoyaltyService handles offer decline -> later-visit email OTP enroll, dail
     () =>
       service.submitRating({
         restaurantId: REST_ID,
+        tableSessionId: SESSION_1,
         billId: BILL_1,
         score: 3,
       }),
@@ -620,4 +678,161 @@ test("hasActiveMarketingConsent returns true only for active, non-withdrawn cons
 
   rows.push({ opted_in: true, withdrawn_at: new Date() });
   assert.equal(await hasActiveMarketingConsent(queryable, REST_ID, DINER_1), false);
+});
+
+test("SEC-03: guest submitRating enforces table_session_id ownership (returns 404 for non-owners)", async () => {
+  const REST_OTHER = "99999999-9999-4999-8999-999999999999";
+  const { pool } = createLoyaltyMemoryPool();
+  const hash = (t: string) => crypto.createHash("sha256").update(t).digest("hex");
+
+  const mockPool = {
+    ...pool,
+    query: async (sql: string, params?: unknown[]) => {
+      if (sql.includes("lookup_guest_session_by_token_hash")) {
+        const tok = String(params?.[0] ?? "");
+        if (tok === hash("owner-tok")) {
+          return {
+            rows: [
+              {
+                restaurant_id: REST_ID,
+                table_session_id: SESSION_1,
+                table_id: "33331111-3333-4333-8333-333333333331",
+                table_number: "T1",
+                session_status: "active",
+                primary_diner_id: DINER_1,
+                controller_revoked_at: null,
+              },
+            ],
+          };
+        }
+        if (tok === hash("other-table-tok")) {
+          return {
+            rows: [
+              {
+                restaurant_id: REST_ID,
+                table_session_id: SESSION_2,
+                table_id: "33332222-3333-4333-8333-333333333332",
+                table_number: "T2",
+                session_status: "active",
+                primary_diner_id: DINER_1,
+                controller_revoked_at: null,
+              },
+            ],
+          };
+        }
+        if (tok === hash("other-rest-tok")) {
+          return {
+            rows: [
+              {
+                restaurant_id: REST_OTHER,
+                table_session_id: "88888888-8888-4888-8888-888888888888",
+                table_id: "77777777-7777-4777-8777-777777777777",
+                table_number: "T1",
+                session_status: "active",
+                primary_diner_id: "dddd9999-dddd-4ddd-8ddd-dddddddddddd",
+                controller_revoked_at: null,
+              },
+            ],
+          };
+        }
+        return { rows: [] };
+      }
+      return pool.query(sql);
+    },
+  };
+
+  const config = loadApiConfig({
+    NODE_ENV: "test",
+    PROTOTYPE_DATA_MODE: "dummy",
+    PAYMENT_MODE: "test_only",
+  });
+  const app = createApp(config, { pool: mockPool as never });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    // (a) Owner guest session succeeds
+    const ownerRes = await fetch(`${baseUrl}/api/loyalty/ratings`, {
+      method: "POST",
+      headers: {
+        Cookie: `${GUEST_SESSION_COOKIE_NAME}=owner-tok`,
+        "Content-Type": "application/json",
+        "X-Requested-With": "fetch",
+      },
+      body: JSON.stringify({ billId: BILL_1, score: 5, privateFeedback: "Great!" }),
+    });
+    assert.equal(ownerRes.status, 200);
+
+    // (b) Guest from another table in the same restaurant gets 404
+    const otherTableRes = await fetch(`${baseUrl}/api/loyalty/ratings`, {
+      method: "POST",
+      headers: {
+        Cookie: `${GUEST_SESSION_COOKIE_NAME}=other-table-tok`,
+        "Content-Type": "application/json",
+        "X-Requested-With": "fetch",
+      },
+      body: JSON.stringify({ billId: BILL_1, score: 1 }),
+    });
+    assert.equal(otherTableRes.status, 404);
+
+    // (c) Guest from another restaurant gets 404
+    const otherRestRes = await fetch(`${baseUrl}/api/loyalty/ratings`, {
+      method: "POST",
+      headers: {
+        Cookie: `${GUEST_SESSION_COOKIE_NAME}=other-rest-tok`,
+        "Content-Type": "application/json",
+        "X-Requested-With": "fetch",
+      },
+      body: JSON.stringify({ billId: BILL_1, score: 1 }),
+    });
+    assert.equal(otherRestRes.status, 404);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("Ownership sweep: recordOfferOutcome enforces primary_diner_id ownership (returns 404 for non-owners)", async () => {
+  const REST_OTHER = "99999999-9999-4999-8999-999999999999";
+  const DINER_OTHER = "dddd2222-dddd-4ddd-8ddd-dddddddddddd";
+  const { pool } = createLoyaltyMemoryPool();
+  const service = new LoyaltyService(
+    pool as never,
+    { sendStaffOtpEmail: async () => {} },
+    "test-otp-secret",
+    "test-phone-secret"
+  );
+
+  // (a) Owner diner succeeds
+  const ok = await service.recordOfferOutcome({
+    restaurantId: REST_ID,
+    primaryDinerId: DINER_1,
+    billId: BILL_1,
+    outcome: "accepted",
+  });
+  assert.equal(ok.outcome, "accepted");
+
+  // (b) Another diner in the same restaurant gets 404
+  await assert.rejects(
+    () =>
+      service.recordOfferOutcome({
+        restaurantId: REST_ID,
+        primaryDinerId: DINER_OTHER,
+        billId: BILL_1,
+        outcome: "declined",
+      }),
+    (err: unknown) => err instanceof LoyaltyServiceError && err.statusCode === 404
+  );
+
+  // (c) Diner in another restaurant gets 404
+  await assert.rejects(
+    () =>
+      service.recordOfferOutcome({
+        restaurantId: REST_OTHER,
+        primaryDinerId: DINER_1,
+        billId: BILL_1,
+        outcome: "declined",
+      }),
+    (err: unknown) => err instanceof LoyaltyServiceError && err.statusCode === 404
+  );
 });
