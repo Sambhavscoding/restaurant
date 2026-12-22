@@ -83,6 +83,8 @@ export function createStaffAuthRouter(
           email: String(body.email ?? ""),
           code: String(body.code ?? ""),
           restaurantSlug: body.restaurantSlug,
+          ip: req.ip ?? "unknown",
+          requestId: (req as Request & { requestId?: string }).requestId,
         });
         setStaffSessionCookie(res, sessionToken, config);
         res.json({ session });

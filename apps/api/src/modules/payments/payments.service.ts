@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 import type { BillDto, PaymentAttemptDto, PaymentMethod } from "@restaurant/shared";
 import { withTenantTransaction, type QueryableClient } from "../../db/tenant-context.js";
+import { logSecurityEvent } from "../../security/security-log.js";
 import {
   BillingService,
   mapBill,
@@ -532,6 +533,12 @@ export class PaymentsService {
     };
   }): Promise<{ deduplicated: boolean; status: string }> {
     if (!this.gateway.verifyWebhookSignature(params.rawBody, params.signature)) {
+      logSecurityEvent({
+        event: "webhook_signature_invalid",
+        actorType: "webhook",
+        route: "POST /api/payments/webhook",
+        outcome: "invalid_signature",
+      });
       throw new PaymentsServiceError(
         "INVALID_WEBHOOK_SIGNATURE",
         "Invalid payment webhook signature.",
