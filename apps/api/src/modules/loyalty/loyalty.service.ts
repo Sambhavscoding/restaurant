@@ -463,12 +463,22 @@ export class LoyaltyService {
     });
 
     if (shouldSendEmail) {
-      await this.emailSender.sendStaffOtpEmail({
+      const sendPromise = this.emailSender.sendStaffOtpEmail({
         to: cleanEmail,
         displayName: restaurant.name,
         code,
         expiresMinutes: OTP_POLICY.EXPIRY_MINUTES,
       });
+      if (params.purpose === "access") {
+        void sendPromise.catch((err) => {
+          console.error(
+            "[loyalty] access OTP email send failed:",
+            err instanceof Error ? err.message : "unknown"
+          );
+        });
+      } else {
+        await sendPromise;
+      }
     }
 
     return {
