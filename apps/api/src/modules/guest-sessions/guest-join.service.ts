@@ -40,6 +40,7 @@ const TABLE_MAX_WRONG_ATTEMPTS = 15;
 const ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
 const IP_MAX_JOIN_ATTEMPTS_PER_WINDOW = 40;
 const IP_MAX_DEVICE_MINTS_PER_WINDOW = 60;
+const MAX_RATE_MAP_KEYS = 5000;
 
 export const PHONE_UNVERIFIED_NOTICE =
   "Your phone number is used for visit and loyalty matching only and is not verified.";
@@ -70,6 +71,25 @@ export class GuestJoinService {
     }
     recent.push(now);
     store.set(ipHash, recent);
+    if (store.size > MAX_RATE_MAP_KEYS) {
+      for (const [key, timestamps] of store.entries()) {
+        const active = timestamps.filter((ts) => ts > cutoff);
+        if (active.length === 0) {
+          store.delete(key);
+        } else {
+          store.set(key, active);
+        }
+      }
+      if (store.size > MAX_RATE_MAP_KEYS) {
+        const excess = store.size - MAX_RATE_MAP_KEYS;
+        let removed = 0;
+        for (const key of store.keys()) {
+          store.delete(key);
+          removed += 1;
+          if (removed >= excess) break;
+        }
+      }
+    }
   }
 
   checkDeviceMintRateLimit(ip: string): void {
