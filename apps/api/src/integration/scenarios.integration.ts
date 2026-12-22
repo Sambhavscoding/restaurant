@@ -1656,6 +1656,76 @@ test(
           });
         }
       );
+
+      await t.test(
+        "16) Loyalty redeemReward rejects unowned or cross-restaurant billId with 404",
+        async () => {
+          const otherBillId = "99999999-9999-4999-8999-999999999916";
+          const victimBillId = "99999999-9999-4999-8999-999999999917";
+          const ownBillId = "99999999-9999-4999-8999-99999999991a";
+          const redCardId = "99999999-9999-4999-8999-999999999921";
+          const redDinerId = "99999999-9999-4999-8999-999999999922";
+
+          const loySvc = new LoyaltyService(
+            apiPool,
+            NOOP_EMAIL_SENDER,
+            "test-otp-secret",
+            "test-phone-secret"
+          );
+
+          const card = await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            const cardRes = await client.query<{ id: string; primary_diner_id: string }>(
+              `SELECT lc.id, lc.primary_diner_id
+               FROM loyalty_cards lc
+               JOIN bills b ON b.id = $1
+               JOIN table_sessions ts ON ts.id = b.table_session_id AND ts.primary_diner_id = lc.primary_diner_id
+               LIMIT 1`,
+              [ownBillId]
+            );
+            const row = cardRes.rows[0]!;
+            await client.query(`UPDATE loyalty_cards SET stamp_count = 10 WHERE id = $1`, [row.id]);
+            void redCardId;
+            void redDinerId;
+            return row;
+          });
+
+          // (b) Using victimBillId (different diner same restaurant) -> 404
+          await assert.rejects(
+            () =>
+              loySvc.redeemReward({
+                restaurantId: RESTAURANT_ID,
+                loyaltyCardId: card.id,
+                billId: victimBillId,
+                rewardTier: "5_stamp",
+                idempotencyKey: "red-victim-1",
+              }),
+            (err: unknown) => err instanceof LoyaltyServiceError && err.statusCode === 404
+          );
+
+          // (c) Using otherBillId (different restaurant) -> 404
+          await assert.rejects(
+            () =>
+              loySvc.redeemReward({
+                restaurantId: RESTAURANT_ID,
+                loyaltyCardId: card.id,
+                billId: otherBillId,
+                rewardTier: "5_stamp",
+                idempotencyKey: "red-other-rest-1",
+              }),
+            (err: unknown) => err instanceof LoyaltyServiceError && err.statusCode === 404
+          );
+
+          // (a) Real owner succeeds with ownBillId
+          const after = await loySvc.redeemReward({
+            restaurantId: RESTAURANT_ID,
+            loyaltyCardId: card.id,
+            billId: ownBillId,
+            rewardTier: "5_stamp",
+            idempotencyKey: "red-own-1",
+          });
+          assert.equal(after.stampCount, 5);
+        }
+      );
     } finally {
       await apiPool.end();
     }
