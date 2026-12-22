@@ -326,6 +326,23 @@ function createLoyaltyMemoryPool() {
         return { rows: [] };
       }
 
+      if (
+        sql.includes("SELECT b.id") &&
+        sql.includes("FROM bills b") &&
+        sql.includes("AND ts.primary_diner_id = $3")
+      ) {
+        const [restaurantId, billId, primaryDinerId] = params as [string, string, string];
+        const b = paidBills.get(billId);
+        if (
+          !b ||
+          b.restaurant_id !== restaurantId ||
+          b.primary_diner_id !== primaryDinerId
+        ) {
+          return { rows: [] };
+        }
+        return { rows: [{ id: b.id }] };
+      }
+
       if (sql.includes("FROM bills b") && sql.includes("JOIN table_sessions ts")) {
         const billId = String(params?.[0] ?? "");
         const b = paidBills.get(billId);
@@ -450,7 +467,7 @@ function createLoyaltyMemoryPool() {
     },
   };
 
-  return { pool, cards };
+  return { pool, cards, challenges };
 }
 
 test("LoyaltyService handles offer decline -> later-visit email OTP enroll, daily stamp cap, idempotent redemption, and observational pilot report", async () => {
@@ -678,6 +695,88 @@ test("hasActiveMarketingConsent returns true only for active, non-withdrawn cons
 
   rows.push({ opted_in: true, withdrawn_at: new Date() });
   assert.equal(await hasActiveMarketingConsent(queryable, REST_ID, DINER_1), false);
+});
+
+test("requestOtp purpose=access returns identical generic body without awaiting mocked email sender", async () => {
+  const { pool, challenges } = createLoyaltyMemoryPool();
+  const sentCodes: string[] = [];
+  const seedService = new LoyaltyService(
+    pool as never,
+    {
+      sendStaffOtpEmail: async (p) => {
+        sentCodes.push(p.code);
+      },
+    },
+    "otp-secret",
+    "phone-secret"
+  );
+
+  // Enroll a card for 9876543299 / holder@example.com
+  await seedService.requestOtp({
+    restaurantSlug: "bistro-demo",
+    phone: "9876543299",
+    email: "holder@example.com",
+    purpose: "enroll",
+    ip: "10.0.0.12",
+    userAgent: "ua-seed",
+  });
+  await seedService.verifyOtp({
+    restaurantSlug: "bistro-demo",
+    phone: "9876543299",
+    code: sentCodes[0]!,
+    purpose: "enroll",
+  });
+  for (const ch of challenges) {
+    ch.created_at = new Date(Date.now() - 2 * 60_000);
+  }
+
+  // Unknown phone response
+  const unknownRes = await seedService.requestOtp({
+    restaurantSlug: "bistro-demo",
+    phone: "9899999999",
+    email: "missing@example.com",
+    purpose: "access",
+    ip: "10.0.0.11",
+    userAgent: "ua-access-1",
+  });
+
+  // Matching card with deferred (never-yet-resolved) email sender
+  let resolveAccessEmail!: () => void;
+  const deferredAccessEmail = new Promise<void>((resolve) => {
+    resolveAccessEmail = resolve;
+  });
+  let emailStarted = false;
+  let emailFinished = false;
+
+  const nonBlockingService = new LoyaltyService(
+    pool as never,
+    {
+      sendStaffOtpEmail: async () => {
+        emailStarted = true;
+        await deferredAccessEmail;
+        emailFinished = true;
+      },
+    },
+    "otp-secret",
+    "phone-secret"
+  );
+
+  const matchRes = await nonBlockingService.requestOtp({
+    restaurantSlug: "bistro-demo",
+    phone: "9876543299",
+    email: "holder@example.com",
+    purpose: "access",
+    ip: "10.0.0.13",
+    userAgent: "ua-access-2",
+  });
+
+  assert.deepEqual(matchRes, unknownRes);
+  assert.equal(emailStarted, true, "email sender should have been started");
+  assert.equal(emailFinished, false, "requestOtp must return before email send resolves");
+
+  resolveAccessEmail();
+  await deferredAccessEmail;
+  assert.equal(emailFinished, true);
 });
 
 test("SEC-03: guest submitRating enforces table_session_id ownership (returns 404 for non-owners)", async () => {

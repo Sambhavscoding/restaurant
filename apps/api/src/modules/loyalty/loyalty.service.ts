@@ -129,6 +129,29 @@ export class LoyaltyService {
     }
   }
 
+  private async isBillOwnedByDiner(
+    client: QueryableClient,
+    restaurantId: string,
+    billId: string,
+    primaryDinerId: string
+  ): Promise<boolean> {
+    const cleanBillId = billId.trim();
+    if (!cleanBillId) return false;
+    const res = await client.query<{ id: string }>(
+      `SELECT b.id
+       FROM bills b
+       JOIN table_sessions ts
+         ON ts.restaurant_id = b.restaurant_id
+        AND ts.id = b.table_session_id
+       WHERE b.restaurant_id = $1
+         AND b.id = $2
+         AND ts.primary_diner_id = $3
+       LIMIT 1`,
+      [restaurantId, cleanBillId, primaryDinerId]
+    );
+    return Boolean(res.rows[0]);
+  }
+
   private async loadCardDetails(
     client: QueryableClient,
     card: LoyaltyCardRow
@@ -300,16 +323,29 @@ export class LoyaltyService {
     const deviceHash = hashIdentifier(params.userAgent || "unknown", this.otpHmacSecret);
     const code = generateSixDigitOtp();
 
+    let shouldSendEmail = false;
     await withTenantTransaction(this.pool, restaurant.id, async (client) => {
-      const dinerRes = await client.query<{ id: string }>(
-        `INSERT INTO primary_diners (restaurant_id, phone_hash, phone_last4)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (restaurant_id, phone_hash)
-         DO UPDATE SET phone_last4 = EXCLUDED.phone_last4
-         RETURNING id`,
-        [restaurant.id, phoneHash, last4]
-      );
-      const primaryDinerId = dinerRes.rows[0]!.id;
+      let primaryDinerId: string;
+      if (params.purpose === "enroll") {
+        const dinerRes = await client.query<{ id: string }>(
+          `INSERT INTO primary_diners (restaurant_id, phone_hash, phone_last4)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (restaurant_id, phone_hash)
+           DO UPDATE SET phone_last4 = EXCLUDED.phone_last4
+           RETURNING id`,
+          [restaurant.id, phoneHash, last4]
+        );
+        primaryDinerId = dinerRes.rows[0]!.id;
+      } else {
+        const dinerRes = await client.query<{ id: string }>(
+          `SELECT id FROM primary_diners WHERE phone_hash = $1 LIMIT 1`,
+          [phoneHash]
+        );
+        if (!dinerRes.rows[0]) {
+          return;
+        }
+        primaryDinerId = dinerRes.rows[0].id;
+      }
 
       const cardRes = await client.query<{ id: string; verified_email: string }>(
         `SELECT id, verified_email FROM loyalty_cards WHERE primary_diner_id = $1 LIMIT 1`,
@@ -326,19 +362,8 @@ export class LoyaltyService {
       }
 
       if (params.purpose === "access") {
-        if (!existingCard) {
-          throw new LoyaltyServiceError(
-            "CARD_NOT_FOUND",
-            "No loyalty card found for this phone number.",
-            404
-          );
-        }
-        if (existingCard.verified_email.toLowerCase() !== cleanEmail) {
-          throw new LoyaltyServiceError(
-            "EMAIL_MISMATCH",
-            "Email does not match the verified email on this loyalty card.",
-            403
-          );
+        if (!existingCard || existingCard.verified_email.toLowerCase() !== cleanEmail) {
+          return;
         }
       }
 
@@ -410,6 +435,11 @@ export class LoyaltyService {
 
       const codeHmac = hmacOtp(code, primaryDinerId, this.otpHmacSecret);
       const expiresAt = new Date(Date.now() + OTP_POLICY.EXPIRY_MINUTES * 60_000);
+      const verifiedBillId =
+        params.billId &&
+        (await this.isBillOwnedByDiner(client, restaurant.id, params.billId, primaryDinerId))
+          ? params.billId.trim()
+          : null;
 
       await client.query(
         `INSERT INTO otp_challenges (
@@ -422,23 +452,39 @@ export class LoyaltyService {
           challengePurpose,
           primaryDinerId,
           cleanEmail,
-          params.billId ?? null,
+          verifiedBillId,
           codeHmac,
           expiresAt,
           ipHash,
           deviceHash,
         ]
       );
+      shouldSendEmail = true;
     });
 
-    await this.emailSender.sendStaffOtpEmail({
-      to: cleanEmail,
-      displayName: restaurant.name,
-      code,
-      expiresMinutes: OTP_POLICY.EXPIRY_MINUTES,
-    });
+    if (shouldSendEmail) {
+      const sendPromise = this.emailSender.sendStaffOtpEmail({
+        to: cleanEmail,
+        displayName: restaurant.name,
+        code,
+        expiresMinutes: OTP_POLICY.EXPIRY_MINUTES,
+      });
+      if (params.purpose === "access") {
+        void sendPromise.catch((err) => {
+          console.error(
+            "[loyalty] access OTP email send failed:",
+            err instanceof Error ? err.message : "unknown"
+          );
+        });
+      } else {
+        await sendPromise;
+      }
+    }
 
-    return { ok: true, message: "Verification code sent to your email." };
+    return {
+      ok: true,
+      message: "If a matching loyalty card exists, a verification code has been sent to your email.",
+    };
   }
 
   private async recordMarketingConsentTx(
@@ -582,6 +628,12 @@ export class LoyaltyService {
       );
 
       if (params.purpose === "enroll") {
+        const verifiedBillId =
+          ch.bill_id &&
+          (await this.isBillOwnedByDiner(client, restaurant.id, ch.bill_id, diner.id))
+            ? ch.bill_id
+            : null;
+
         const insertedCardRes = await client.query<{ id: string }>(
           `INSERT INTO loyalty_cards (restaurant_id, primary_diner_id, verified_email, stamp_count)
            VALUES ($1, $2, $3, 2)
@@ -597,18 +649,24 @@ export class LoyaltyService {
              )
              VALUES ($1, $2, $3, $4, CURRENT_DATE, 2, 'enroll')
              ON CONFLICT DO NOTHING`,
-            [restaurant.id, insertedCardRes.rows[0].id, diner.id, ch.bill_id]
+            [restaurant.id, insertedCardRes.rows[0].id, diner.id, verifiedBillId]
           );
         }
 
-        if (ch.bill_id) {
+        if (verifiedBillId) {
           await client.query(
             `UPDATE bills
              SET loyalty_offer_outcome = 'accepted',
                  updated_at = now()
              WHERE id = $1
+               AND EXISTS (
+                 SELECT 1 FROM table_sessions ts
+                 WHERE ts.restaurant_id = bills.restaurant_id
+                   AND ts.id = bills.table_session_id
+                   AND ts.primary_diner_id = $2
+               )
                AND (loyalty_offer_outcome IS NULL OR loyalty_offer_outcome = 'offered')`,
-            [ch.bill_id]
+            [verifiedBillId, diner.id]
           );
         }
       }
@@ -720,15 +778,13 @@ export class LoyaltyService {
         return { issued: false };
       }
 
-      // Max 1 stamp per primary phone per day via partial unique index on entry_type IN ('earn', 'enroll')
+      // Max 1 stamp per primary phone per day AND max 1 earned stamp per bill across all days
       const ledgerRes = await client.query<{ id: string }>(
         `INSERT INTO stamp_ledger_entries (
            restaurant_id, loyalty_card_id, primary_diner_id, bill_id, earned_date, delta, entry_type
          )
          VALUES ($1, $2, $3, $4, CURRENT_DATE, 1, 'earn')
-         ON CONFLICT (restaurant_id, primary_diner_id, earned_date)
-           WHERE entry_type IN ('earn', 'enroll')
-           DO NOTHING
+         ON CONFLICT DO NOTHING
          RETURNING id`,
         [restaurantId, card.id, bill.primary_diner_id, bill.id]
       );
@@ -784,6 +840,16 @@ export class LoyaltyService {
       );
       if (existingRes.rows[0]) {
         return this.loadCardDetails(client, card);
+      }
+
+      const ownsBill = await this.isBillOwnedByDiner(
+        client,
+        params.restaurantId,
+        params.billId,
+        card.primary_diner_id
+      );
+      if (!ownsBill) {
+        throw new LoyaltyServiceError("BILL_NOT_FOUND", "Bill not found.", 404);
       }
 
       if (card.stamp_count < cost) {
