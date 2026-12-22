@@ -1848,6 +1848,75 @@ test(
           );
         }
       );
+
+      await t.test(
+        "19) stamp_ledger_entries rejects a second earned stamp for the same bill even across different days",
+        async () => {
+          const dupDinerId = "99999999-9999-4999-8999-999999999941";
+          const dupCardId = "99999999-9999-4999-8999-999999999942";
+          const dupSessId = "99999999-9999-4999-8999-999999999943";
+          const dupBillId = "99999999-9999-4999-8999-999999999944";
+
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (c) => {
+            await c.query(
+              `INSERT INTO primary_diners (id, restaurant_id, phone_hash, phone_last4)
+               VALUES ($1, $2, 'hash-dup-bill-earn', '8888')`,
+              [dupDinerId, RESTAURANT_ID]
+            );
+            await c.query(
+              `INSERT INTO loyalty_cards (id, restaurant_id, primary_diner_id, verified_email, stamp_count)
+               VALUES ($1, $2, $3, 'dup-bill@example.com', 0)`,
+              [dupCardId, RESTAURANT_ID, dupDinerId]
+            );
+            await c.query(
+              `INSERT INTO table_sessions (id, restaurant_id, table_id, join_code, primary_diner_id, status)
+               VALUES ($1, $2, $3, '8888', $4, 'closed')`,
+              [dupSessId, RESTAURANT_ID, TABLE_3_ID, dupDinerId]
+            );
+            await c.query(
+              `INSERT INTO bills (id, restaurant_id, table_session_id, status, subtotal_paise, tax_paise, total_paise)
+               VALUES ($1, $2, $3, 'paid', 10000, 500, 10500)`,
+              [dupBillId, RESTAURANT_ID, dupSessId]
+            );
+            // Seed yesterday's earned stamp for dupBillId
+            await c.query(
+              `INSERT INTO stamp_ledger_entries (restaurant_id, loyalty_card_id, primary_diner_id, bill_id, earned_date, delta, entry_type)
+               VALUES ($1, $2, $3, $4, CURRENT_DATE - 1, 1, 'earn')`,
+              [RESTAURANT_ID, dupCardId, dupDinerId, dupBillId]
+            );
+            await c.query(
+              `UPDATE loyalty_cards SET stamp_count = 1 WHERE id = $1`,
+              [dupCardId]
+            );
+          });
+
+          // Attempting a second earned stamp today via issueStampForPaidBill must return issued: false
+          const loySvc = new LoyaltyService(
+            apiPool,
+            NOOP_EMAIL_SENDER,
+            "test-otp-secret",
+            "test-phone-secret"
+          );
+          const secondAttempt = await loySvc.issueStampForPaidBill(RESTAURANT_ID, dupBillId);
+          assert.equal(secondAttempt.issued, false);
+
+          // Direct INSERT on a different earned_date must fail with unique violation (23505)
+          await assert.rejects(
+            () =>
+              withTenantTransaction(apiPool, RESTAURANT_ID, async (c) => {
+                await c.query(
+                  `INSERT INTO stamp_ledger_entries (restaurant_id, loyalty_card_id, primary_diner_id, bill_id, earned_date, delta, entry_type)
+                   VALUES ($1, $2, $3, $4, CURRENT_DATE + 1, 1, 'earn')`,
+                  [RESTAURANT_ID, dupCardId, dupDinerId, dupBillId]
+                );
+              }),
+            (err: unknown) =>
+              typeof err === "object" &&
+              err !== null &&
+              (err as { code?: string }).code === "23505"
+          );
+        }
+      );
     } finally {
       await apiPool.end();
     }
