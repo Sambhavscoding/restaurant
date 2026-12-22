@@ -1726,6 +1726,73 @@ test(
           assert.equal(after.stampCount, 5);
         }
       );
+
+      await t.test(
+        "17) Loyalty requestOtp access returns identical generic response and never inserts primary_diners for unknown phones",
+        async () => {
+          const sentEmails: string[] = [];
+          const loySvc = new LoyaltyService(
+            apiPool,
+            {
+              async sendStaffOtpEmail(payload) {
+                sentEmails.push(payload.to);
+              },
+            },
+            "test-otp-secret",
+            "test-phone-secret"
+          );
+
+          const beforeCount = await withTenantTransaction(apiPool, RESTAURANT_ID, async (c) => {
+            const r = await c.query<{ cnt: string }>(`SELECT COUNT(*)::text AS cnt FROM primary_diners`);
+            return Number(r.rows[0]?.cnt ?? 0);
+          });
+
+          const unknownRes = await loySvc.requestOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: "9899990001",
+            email: "nobody@example.com",
+            purpose: "access",
+            ip: "10.2.0.1",
+            userAgent: "ua-enum-1",
+          });
+
+          const afterUnknownCount = await withTenantTransaction(apiPool, RESTAURANT_ID, async (c) => {
+            const r = await c.query<{ cnt: string }>(`SELECT COUNT(*)::text AS cnt FROM primary_diners`);
+            return Number(r.rows[0]?.cnt ?? 0);
+          });
+          assert.equal(afterUnknownCount, beforeCount, "access OTP must not insert primary_diners");
+
+          const wrongEmailRes = await loySvc.requestOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: "9811110003",
+            email: "wrong-email@example.com",
+            purpose: "access",
+            ip: "10.2.0.2",
+            userAgent: "ua-enum-2",
+          });
+
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (c) => {
+            await c.query(
+              `UPDATE otp_challenges
+               SET created_at = now() - interval '2 minutes'
+               WHERE email_normalized = 'owner-loy@example.com'`
+            );
+          });
+
+          const matchRes = await loySvc.requestOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: "9811110003",
+            email: "owner-loy@example.com",
+            purpose: "access",
+            ip: "10.2.0.3",
+            userAgent: "ua-enum-3",
+          });
+
+          assert.deepEqual(unknownRes, wrongEmailRes);
+          assert.deepEqual(wrongEmailRes, matchRes);
+          assert.deepEqual(sentEmails, ["owner-loy@example.com"]);
+        }
+      );
     } finally {
       await apiPool.end();
     }

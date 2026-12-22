@@ -323,16 +323,29 @@ export class LoyaltyService {
     const deviceHash = hashIdentifier(params.userAgent || "unknown", this.otpHmacSecret);
     const code = generateSixDigitOtp();
 
+    let shouldSendEmail = false;
     await withTenantTransaction(this.pool, restaurant.id, async (client) => {
-      const dinerRes = await client.query<{ id: string }>(
-        `INSERT INTO primary_diners (restaurant_id, phone_hash, phone_last4)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (restaurant_id, phone_hash)
-         DO UPDATE SET phone_last4 = EXCLUDED.phone_last4
-         RETURNING id`,
-        [restaurant.id, phoneHash, last4]
-      );
-      const primaryDinerId = dinerRes.rows[0]!.id;
+      let primaryDinerId: string;
+      if (params.purpose === "enroll") {
+        const dinerRes = await client.query<{ id: string }>(
+          `INSERT INTO primary_diners (restaurant_id, phone_hash, phone_last4)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (restaurant_id, phone_hash)
+           DO UPDATE SET phone_last4 = EXCLUDED.phone_last4
+           RETURNING id`,
+          [restaurant.id, phoneHash, last4]
+        );
+        primaryDinerId = dinerRes.rows[0]!.id;
+      } else {
+        const dinerRes = await client.query<{ id: string }>(
+          `SELECT id FROM primary_diners WHERE phone_hash = $1 LIMIT 1`,
+          [phoneHash]
+        );
+        if (!dinerRes.rows[0]) {
+          return;
+        }
+        primaryDinerId = dinerRes.rows[0].id;
+      }
 
       const cardRes = await client.query<{ id: string; verified_email: string }>(
         `SELECT id, verified_email FROM loyalty_cards WHERE primary_diner_id = $1 LIMIT 1`,
@@ -349,19 +362,8 @@ export class LoyaltyService {
       }
 
       if (params.purpose === "access") {
-        if (!existingCard) {
-          throw new LoyaltyServiceError(
-            "CARD_NOT_FOUND",
-            "No loyalty card found for this phone number.",
-            404
-          );
-        }
-        if (existingCard.verified_email.toLowerCase() !== cleanEmail) {
-          throw new LoyaltyServiceError(
-            "EMAIL_MISMATCH",
-            "Email does not match the verified email on this loyalty card.",
-            403
-          );
+        if (!existingCard || existingCard.verified_email.toLowerCase() !== cleanEmail) {
+          return;
         }
       }
 
@@ -457,16 +459,22 @@ export class LoyaltyService {
           deviceHash,
         ]
       );
+      shouldSendEmail = true;
     });
 
-    await this.emailSender.sendStaffOtpEmail({
-      to: cleanEmail,
-      displayName: restaurant.name,
-      code,
-      expiresMinutes: OTP_POLICY.EXPIRY_MINUTES,
-    });
+    if (shouldSendEmail) {
+      await this.emailSender.sendStaffOtpEmail({
+        to: cleanEmail,
+        displayName: restaurant.name,
+        code,
+        expiresMinutes: OTP_POLICY.EXPIRY_MINUTES,
+      });
+    }
 
-    return { ok: true, message: "Verification code sent to your email." };
+    return {
+      ok: true,
+      message: "If a matching loyalty card exists, a verification code has been sent to your email.",
+    };
   }
 
   private async recordMarketingConsentTx(
