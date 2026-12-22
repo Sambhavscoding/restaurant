@@ -236,6 +236,14 @@ export class StaffAuthService {
       [email, params.restaurantSlug ?? null]
     );
 
+    if (lookup.rows.length > 1) {
+      throw new AuthServiceError(
+        400,
+        "RESTAURANT_SLUG_REQUIRED",
+        "Multiple restaurants match this email; please specify restaurantSlug."
+      );
+    }
+
     const staff = lookup.rows[0];
     if (!staff || !staff.is_active) {
       logSecurityEvent({
