@@ -207,6 +207,7 @@ export function createLoyaltyRouter(
         };
         const result = await loyaltyService.submitRating({
           restaurantId: req.guestSession!.restaurantId,
+          tableSessionId: req.guestSession!.tableSessionId,
           billId: String(body.billId ?? ""),
           score: Number(body.score ?? 0),
           privateFeedback: body.privateFeedback,

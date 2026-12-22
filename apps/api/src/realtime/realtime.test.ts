@@ -9,7 +9,7 @@ import {
   WsTicketsService,
   hashWsTicket,
 } from "../modules/ws-tickets/ws-tickets.service.js";
-import { RealtimeHub, WS_CLOSE_CODES } from "./realtime-hub.js";
+import { RealtimeHub, WS_CLOSE_CODES, WS_MAX_PAYLOAD_BYTES } from "./realtime-hub.js";
 
 const REST_A = "11111111-1111-4111-8111-111111111111";
 const REST_B = "22222222-2222-4222-8222-222222222222";
@@ -404,6 +404,84 @@ test("RealtimeHub: origin check, 5s unauth timeout, URL ticket ignored, scoping,
     assert.equal(guestBWs.readyState, WebSocket.OPEN);
 
     guestBWs.close();
+  } finally {
+    await hub.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("SEC-04: RealtimeHub enforces maxPayload (4096), ignores duplicate auth frames, and caps concurrent upgrades per IP", async () => {
+  const { pool } = createInMemoryTicketPool();
+  const baseService = new WsTicketsService(pool as never);
+  let consumeCalls = 0;
+  const wrappedService = {
+    consumeTicket: async (ticket: string) => {
+      consumeCalls += 1;
+      await new Promise((r) => setTimeout(r, 40));
+      return baseService.consumeTicket(ticket);
+    },
+    checkActiveSessions: baseService.checkActiveSessions.bind(baseService),
+    cleanupExpiredTickets: baseService.cleanupExpiredTickets.bind(baseService),
+  };
+
+  const hub = new RealtimeHub(wrappedService, {
+    allowedOrigin: ORIGIN,
+    authTimeoutMs: 500,
+    heartbeatIntervalMs: 0,
+    recheckIntervalMs: 0,
+    maxConcurrentPerIp: 2,
+  });
+
+  const server = http.createServer();
+  hub.attach(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  const wsBase = `ws://127.0.0.1:${port}`;
+
+  try {
+    // 1. Oversized frame (> 4096 bytes) closes socket with 1009 (Message Too Big)
+    const bigWs = new WebSocket(`${wsBase}/ws`, { origin: ORIGIN });
+    await new Promise<void>((resolve) => bigWs.once("open", resolve));
+    const bigCloseP = waitForClose(bigWs);
+    bigWs.send("x".repeat(WS_MAX_PAYLOAD_BYTES + 1));
+    const bigClose = await bigCloseP;
+    assert.equal(bigClose.code, 1009);
+
+    // 2. Duplicate auth frames sent rapidly before first consumeTicket resolves consume only 1 ticket
+    const ticket = await baseService.issueTicket({
+      actorType: "staff",
+      restaurantId: REST_A,
+      role: "waiter",
+      staffId: STAFF_A,
+      staffSessionId: STAFF_SESSION_A,
+      ip: "127.0.0.1",
+    });
+    const dupWs = new WebSocket(`${wsBase}/ws`, { origin: ORIGIN });
+    await new Promise<void>((resolve) => dupWs.once("open", resolve));
+    dupWs.send(JSON.stringify({ type: "auth", ticket: ticket.ticket }));
+    dupWs.send(JSON.stringify({ type: "auth", ticket: ticket.ticket }));
+    dupWs.send(JSON.stringify({ type: "auth", ticket: "another-ticket-attempt-123456" }));
+    const authOk = await waitForMessage(dupWs);
+    assert.equal(authOk.type, "auth_ok");
+    assert.equal(consumeCalls, 1);
+
+    // 3. Per-IP concurrent upgrade cap rejects the 3rd simultaneous socket
+    const secondWs = new WebSocket(`${wsBase}/ws`, { origin: ORIGIN });
+    await new Promise<void>((resolve) => secondWs.once("open", resolve));
+    await assert.rejects(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          const thirdWs = new WebSocket(`${wsBase}/ws`, { origin: ORIGIN });
+          thirdWs.once("open", () => {
+            thirdWs.close();
+            resolve();
+          });
+          thirdWs.once("error", reject);
+        })
+    );
+
+    secondWs.close();
+    dupWs.close();
   } finally {
     await hub.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
