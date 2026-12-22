@@ -129,6 +129,29 @@ export class LoyaltyService {
     }
   }
 
+  private async isBillOwnedByDiner(
+    client: QueryableClient,
+    restaurantId: string,
+    billId: string,
+    primaryDinerId: string
+  ): Promise<boolean> {
+    const cleanBillId = billId.trim();
+    if (!cleanBillId) return false;
+    const res = await client.query<{ id: string }>(
+      `SELECT b.id
+       FROM bills b
+       JOIN table_sessions ts
+         ON ts.restaurant_id = b.restaurant_id
+        AND ts.id = b.table_session_id
+       WHERE b.restaurant_id = $1
+         AND b.id = $2
+         AND ts.primary_diner_id = $3
+       LIMIT 1`,
+      [restaurantId, cleanBillId, primaryDinerId]
+    );
+    return Boolean(res.rows[0]);
+  }
+
   private async loadCardDetails(
     client: QueryableClient,
     card: LoyaltyCardRow
@@ -410,6 +433,11 @@ export class LoyaltyService {
 
       const codeHmac = hmacOtp(code, primaryDinerId, this.otpHmacSecret);
       const expiresAt = new Date(Date.now() + OTP_POLICY.EXPIRY_MINUTES * 60_000);
+      const verifiedBillId =
+        params.billId &&
+        (await this.isBillOwnedByDiner(client, restaurant.id, params.billId, primaryDinerId))
+          ? params.billId.trim()
+          : null;
 
       await client.query(
         `INSERT INTO otp_challenges (
@@ -422,7 +450,7 @@ export class LoyaltyService {
           challengePurpose,
           primaryDinerId,
           cleanEmail,
-          params.billId ?? null,
+          verifiedBillId,
           codeHmac,
           expiresAt,
           ipHash,
@@ -582,6 +610,12 @@ export class LoyaltyService {
       );
 
       if (params.purpose === "enroll") {
+        const verifiedBillId =
+          ch.bill_id &&
+          (await this.isBillOwnedByDiner(client, restaurant.id, ch.bill_id, diner.id))
+            ? ch.bill_id
+            : null;
+
         const insertedCardRes = await client.query<{ id: string }>(
           `INSERT INTO loyalty_cards (restaurant_id, primary_diner_id, verified_email, stamp_count)
            VALUES ($1, $2, $3, 2)
@@ -597,18 +631,24 @@ export class LoyaltyService {
              )
              VALUES ($1, $2, $3, $4, CURRENT_DATE, 2, 'enroll')
              ON CONFLICT DO NOTHING`,
-            [restaurant.id, insertedCardRes.rows[0].id, diner.id, ch.bill_id]
+            [restaurant.id, insertedCardRes.rows[0].id, diner.id, verifiedBillId]
           );
         }
 
-        if (ch.bill_id) {
+        if (verifiedBillId) {
           await client.query(
             `UPDATE bills
              SET loyalty_offer_outcome = 'accepted',
                  updated_at = now()
              WHERE id = $1
+               AND EXISTS (
+                 SELECT 1 FROM table_sessions ts
+                 WHERE ts.restaurant_id = bills.restaurant_id
+                   AND ts.id = bills.table_session_id
+                   AND ts.primary_diner_id = $2
+               )
                AND (loyalty_offer_outcome IS NULL OR loyalty_offer_outcome = 'offered')`,
-            [ch.bill_id]
+            [verifiedBillId, diner.id]
           );
         }
       }

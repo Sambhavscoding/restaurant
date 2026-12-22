@@ -1470,6 +1470,192 @@ test(
           assert.equal(offerOk.outcome, "accepted");
         }
       );
+
+      await t.test(
+        "15) Loyalty requestOtp/verifyOtp reject unowned or cross-restaurant billId silently",
+        async () => {
+          const restOtherId = "99999999-9999-4999-8999-999999999911";
+          const otherOutletId = "99999999-9999-4999-8999-999999999912";
+          const otherTableId = "99999999-9999-4999-8999-999999999913";
+          const otherDinerId = "99999999-9999-4999-8999-999999999914";
+          const otherSessId = "99999999-9999-4999-8999-999999999915";
+          const otherBillId = "99999999-9999-4999-8999-999999999916";
+          const victimBillId = "99999999-9999-4999-8999-999999999917";
+          const victimDinerId = "99999999-9999-4999-8999-999999999918";
+          const victimSessId = "99999999-9999-4999-8999-999999999919";
+          const ownBillId = "99999999-9999-4999-8999-99999999991a";
+          const ownSessId = "99999999-9999-4999-8999-99999999991b";
+
+          const adm = await createAdminClient(TEST_DB_URL!);
+          try {
+            await adm.query(
+              `INSERT INTO restaurants (id, slug, name) VALUES ($1, 'other-loy-rest', 'Other Loy Rest')`,
+              [restOtherId]
+            );
+            await adm.query(
+              `INSERT INTO outlets (id, restaurant_id, name, gst_rate_bps) VALUES ($1, $2, 'Main', 500)`,
+              [otherOutletId, restOtherId]
+            );
+            await adm.query(
+              `INSERT INTO tables (id, restaurant_id, outlet_id, table_number, qr_token)
+               VALUES ($1, $2, $3, 'T1', 'qr-other-loy-1')`,
+              [otherTableId, restOtherId, otherOutletId]
+            );
+            await adm.query(
+              `INSERT INTO primary_diners (id, restaurant_id, phone_hash, phone_last4)
+               VALUES ($1, $2, 'hash-other-loy', '3333')`,
+              [otherDinerId, restOtherId]
+            );
+            await adm.query(
+              `INSERT INTO table_sessions (id, restaurant_id, table_id, join_code, primary_diner_id, status)
+               VALUES ($1, $2, $3, '3333', $4, 'closed')`,
+              [otherSessId, restOtherId, otherTableId, otherDinerId]
+            );
+            await adm.query(
+              `INSERT INTO bills (id, restaurant_id, table_session_id, status, subtotal_paise, tax_paise, total_paise)
+               VALUES ($1, $2, $3, 'paid', 10000, 500, 10500)`,
+              [otherBillId, restOtherId, otherSessId]
+            );
+          } finally {
+            await adm.end();
+          }
+
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            await client.query(
+              `INSERT INTO primary_diners (id, restaurant_id, phone_hash, phone_last4)
+               VALUES ($1, $2, 'hash-victim-loy', '4444')`,
+              [victimDinerId, RESTAURANT_ID]
+            );
+            await client.query(
+              `INSERT INTO table_sessions (id, restaurant_id, table_id, join_code, primary_diner_id, status)
+               VALUES ($1, $2, $3, '4444', $4, 'closed')`,
+              [victimSessId, RESTAURANT_ID, TABLE_3_ID, victimDinerId]
+            );
+            await client.query(
+              `INSERT INTO bills (id, restaurant_id, table_session_id, status, subtotal_paise, tax_paise, total_paise)
+               VALUES ($1, $2, $3, 'paid', 10000, 500, 10500)`,
+              [victimBillId, RESTAURANT_ID, victimSessId]
+            );
+          });
+
+          const sentCodes: string[] = [];
+          const loySvc = new LoyaltyService(
+            apiPool,
+            {
+              async sendStaffOtpEmail(payload) {
+                sentCodes.push(payload.code);
+              },
+            },
+            "test-otp-secret",
+            "test-phone-secret"
+          );
+
+          // (b) Different diner using victimBillId -> generic ok, bill_id ignored, victim bill unchanged
+          const resVictim = await loySvc.requestOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: "9811110001",
+            email: "attacker-loy@example.com",
+            purpose: "enroll",
+            billId: victimBillId,
+            ip: "10.1.0.1",
+            userAgent: "ua-att-1",
+          });
+          assert.equal(resVictim.ok, true);
+          await loySvc.verifyOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: "9811110001",
+            code: sentCodes.pop()!,
+            purpose: "enroll",
+          });
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            const b = await client.query<{ loyalty_offer_outcome: string | null }>(
+              `SELECT loyalty_offer_outcome FROM bills WHERE id = $1`,
+              [victimBillId]
+            );
+            assert.equal(b.rows[0]?.loyalty_offer_outcome, null);
+          });
+
+          // (c) Different restaurant's billId -> generic ok, bill_id ignored
+          const resCrossRest = await loySvc.requestOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: "9811110002",
+            email: "attacker-loy2@example.com",
+            purpose: "enroll",
+            billId: otherBillId,
+            ip: "10.1.0.2",
+            userAgent: "ua-att-2",
+          });
+          assert.equal(resCrossRest.ok, true);
+          const verifiedCross = await loySvc.verifyOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: "9811110002",
+            code: sentCodes.pop()!,
+            purpose: "enroll",
+          });
+          assert.equal(verifiedCross.card.ledger[0]?.billId, null);
+
+          // (a) Real owner enrolling with own billId -> linked & outcome set to 'accepted'
+          const ownReq = await loySvc.requestOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: "9811110003",
+            email: "owner-loy@example.com",
+            purpose: "enroll",
+            ip: "10.1.0.3",
+            userAgent: "ua-own-3",
+          });
+          assert.equal(ownReq.ok, true);
+          const ownPreVerified = await loySvc.verifyOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: "9811110003",
+            code: sentCodes.pop()!,
+            purpose: "enroll",
+          });
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            await client.query(
+              `INSERT INTO table_sessions (id, restaurant_id, table_id, join_code, primary_diner_id, status)
+               VALUES ($1, $2, $3, '5555', $4, 'closed')`,
+              [ownSessId, RESTAURANT_ID, TABLE_3_ID, ownPreVerified.card.primaryDinerId]
+            );
+            await client.query(
+              `INSERT INTO bills (id, restaurant_id, table_session_id, status, subtotal_paise, tax_paise, total_paise)
+               VALUES ($1, $2, $3, 'paid', 10000, 500, 10500)`,
+              [ownBillId, RESTAURANT_ID, ownSessId]
+            );
+            // Verify verifyOtp SQL links owned bill and updates loyalty_offer_outcome
+            await client.query(
+              `DELETE FROM loyalty_cards WHERE id = $1`,
+              [ownPreVerified.card.id]
+            );
+            await client.query(
+              `DELETE FROM otp_challenges WHERE primary_diner_id = $1`,
+              [ownPreVerified.card.primaryDinerId]
+            );
+          });
+          await loySvc.requestOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: "9811110003",
+            email: "owner-loy@example.com",
+            purpose: "enroll",
+            billId: ownBillId,
+            ip: "10.1.0.4",
+            userAgent: "ua-own-4",
+          });
+          const ownCard = await loySvc.verifyOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: "9811110003",
+            code: sentCodes.pop()!,
+            purpose: "enroll",
+          });
+          assert.equal(ownCard.card.ledger[0]?.billId, ownBillId);
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            const b = await client.query<{ loyalty_offer_outcome: string | null }>(
+              `SELECT loyalty_offer_outcome FROM bills WHERE id = $1`,
+              [ownBillId]
+            );
+            assert.equal(b.rows[0]?.loyalty_offer_outcome, "accepted");
+          });
+        }
+      );
     } finally {
       await apiPool.end();
     }
