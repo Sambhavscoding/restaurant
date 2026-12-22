@@ -288,8 +288,16 @@ export function createPaymentsRouter(
     API_PATHS.PAYMENTS_WEBHOOK,
     async (req: Request, res: Response, next: NextFunction) => {
       try {
-        const rawBody =
-          (req as Request & { rawBody?: Buffer }).rawBody ?? JSON.stringify(req.body ?? {});
+        const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
+        if (!rawBody || rawBody.length === 0) {
+          res.status(400).json({
+            error: {
+              code: "MISSING_RAW_BODY",
+              message: "Raw webhook payload is required for signature verification.",
+            },
+          } satisfies ApiErrorResponse);
+          return;
+        }
         const signature =
           req.header("x-razorpay-signature") ?? req.header("x-payment-signature");
         const result = await paymentsService.handleWebhook({

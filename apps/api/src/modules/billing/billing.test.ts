@@ -989,3 +989,38 @@ test("SEC-02: guest reconcileAttempt enforces table_session_id ownership (return
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test("SEC-15: payments webhook returns 400 MISSING_RAW_BODY when req.rawBody is missing", async () => {
+  const express = (await import("express")).default;
+  const { createPaymentsRouter } = await import("../payments/payments.routes.js");
+  const { API_PATHS } = await import("@restaurant/shared");
+
+  let handleWebhookCalled = false;
+  const fakeService = {
+    handleWebhook: async () => {
+      handleWebhookCalled = true;
+      return { deduplicated: false, status: "succeeded" };
+    },
+  };
+  const app = express();
+  // Intentionally do NOT attach req.rawBody
+  app.use(express.json());
+  app.use(createPaymentsRouter({} as never, fakeService as never));
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const res = await fetch(`${baseUrl}${API_PATHS.PAYMENTS_WEBHOOK}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ eventId: "evt-missing-raw" }),
+    });
+    assert.equal(res.status, 400);
+    const body = (await res.json()) as { error?: { code?: string } };
+    assert.equal(body.error?.code, "MISSING_RAW_BODY");
+    assert.equal(handleWebhookCalled, false);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
