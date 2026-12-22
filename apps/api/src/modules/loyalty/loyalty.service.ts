@@ -778,15 +778,13 @@ export class LoyaltyService {
         return { issued: false };
       }
 
-      // Max 1 stamp per primary phone per day via partial unique index on entry_type IN ('earn', 'enroll')
+      // Max 1 stamp per primary phone per day AND max 1 earned stamp per bill across all days
       const ledgerRes = await client.query<{ id: string }>(
         `INSERT INTO stamp_ledger_entries (
            restaurant_id, loyalty_card_id, primary_diner_id, bill_id, earned_date, delta, entry_type
          )
          VALUES ($1, $2, $3, $4, CURRENT_DATE, 1, 'earn')
-         ON CONFLICT (restaurant_id, primary_diner_id, earned_date)
-           WHERE entry_type IN ('earn', 'enroll')
-           DO NOTHING
+         ON CONFLICT DO NOTHING
          RETURNING id`,
         [restaurantId, card.id, bill.primary_diner_id, bill.id]
       );
