@@ -1,4 +1,4 @@
-import { Router, type NextFunction, type Request, type Response } from "express";
+import { Router, type NextFunction, type Request, type RequestHandler, type Response } from "express";
 import multer from "multer";
 import type { Pool } from "pg";
 import {
@@ -7,6 +7,7 @@ import {
   type PublishMenuImportRequest,
 } from "@restaurant/shared";
 import { requireRole, requireStaffAuth } from "../../middleware/staff-auth.middleware.js";
+import { logSecurityEvent } from "../../security/security-log.js";
 import { MenuServiceError } from "../menu/menu.service.js";
 import {
   MENU_IMPORT_MAX_FILE_BYTES,
@@ -33,13 +34,19 @@ function handleImportError(err: unknown, res: Response, next: NextFunction): voi
   next(err);
 }
 
+export interface MenuImportRouterOptions {
+  uploadLimiters?: RequestHandler[];
+}
+
 export function createMenuImportRouter(
   pool: Pick<Pool, "connect" | "query">,
-  menuImportService: MenuImportService
+  menuImportService: MenuImportService,
+  options: MenuImportRouterOptions = {}
 ): Router {
   const router = Router();
   const auth = requireStaffAuth(pool);
   const adminOnly = requireRole("admin");
+  const uploadLimiters = options.uploadLimiters ?? [];
 
   const upload = multer({
     storage: multer.memoryStorage(),
@@ -67,9 +74,20 @@ export function createMenuImportRouter(
     API_PATHS.ADMIN_MENU_IMPORTS,
     auth,
     adminOnly,
+    ...uploadLimiters,
     (req: Request, res: Response, next: NextFunction) => {
       upload.single("file")(req, res, (err) => {
         if (err) {
+          logSecurityEvent({
+            event: "upload_rejected",
+            requestId: (req as Request & { requestId?: string }).requestId,
+            ip: req.ip || "unknown",
+            actorType: "staff",
+            actorId: req.staffSession?.staffId,
+            restaurantId: req.staffSession?.restaurantId,
+            route: `${req.method} ${req.path}`,
+            outcome: err instanceof multer.MulterError ? err.code : "upload_error",
+          });
           handleImportError(err, res, next);
           return;
         }

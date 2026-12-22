@@ -10,6 +10,7 @@ import type {
 } from "@restaurant/shared";
 import type { AppDependencies } from "../app.js";
 import type { ConsumedWsTicket, WsTicketsService } from "../modules/ws-tickets/ws-tickets.service.js";
+import { logSecurityEvent } from "../security/security-log.js";
 
 const DEFAULT_AUTH_TIMEOUT_MS = 5_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000;
@@ -125,6 +126,13 @@ export class RealtimeHub {
     const clientIp = this.getClientIp(req);
     const currentCount = this.activeConnectionsByIp.get(clientIp) ?? 0;
     if (currentCount >= this.maxConcurrentPerIp) {
+      logSecurityEvent({
+        event: "ws_oversize_or_rate_closed",
+        ip: clientIp,
+        actorType: "anonymous",
+        route: "WS /ws",
+        outcome: "per_ip_limit",
+      });
       socket.write("HTTP/1.1 429 Too Many Requests\r\n\r\n");
       socket.destroy();
       return;
@@ -201,6 +209,15 @@ export class RealtimeHub {
 
     ws.on("error", () => {
       clearAuthTimer();
+      logSecurityEvent({
+        event: "ws_oversize_or_rate_closed",
+        ip: clientIp,
+        actorType: clientRecord?.actorType ?? "anonymous",
+        actorId: clientRecord?.staffId ?? clientRecord?.tableSessionId ?? undefined,
+        restaurantId: clientRecord?.restaurantId,
+        route: "WS /ws",
+        outcome: "ws_protocol_or_max_payload",
+      });
       // ws emits WS_ERR_UNSUPPORTED_MESSAGE_LENGTH (maxPayload) and protocol errors before closing.
     });
 
@@ -237,6 +254,12 @@ export class RealtimeHub {
       clearAuthTimer();
 
       if (!consumed) {
+        logSecurityEvent({
+          event: "ws_auth_failed",
+          actorType: "anonymous",
+          route: "WS /ws",
+          outcome: "invalid_ticket",
+        });
         this.sendJson(ws, {
           type: "auth_error",
           code: "INVALID_TICKET",

@@ -1470,6 +1470,453 @@ test(
           assert.equal(offerOk.outcome, "accepted");
         }
       );
+
+      await t.test(
+        "15) Loyalty requestOtp/verifyOtp reject unowned or cross-restaurant billId silently",
+        async () => {
+          const restOtherId = "99999999-9999-4999-8999-999999999911";
+          const otherOutletId = "99999999-9999-4999-8999-999999999912";
+          const otherTableId = "99999999-9999-4999-8999-999999999913";
+          const otherDinerId = "99999999-9999-4999-8999-999999999914";
+          const otherSessId = "99999999-9999-4999-8999-999999999915";
+          const otherBillId = "99999999-9999-4999-8999-999999999916";
+          const victimBillId = "99999999-9999-4999-8999-999999999917";
+          const victimDinerId = "99999999-9999-4999-8999-999999999918";
+          const victimSessId = "99999999-9999-4999-8999-999999999919";
+          const ownBillId = "99999999-9999-4999-8999-99999999991a";
+          const ownSessId = "99999999-9999-4999-8999-99999999991b";
+
+          const adm = await createAdminClient(TEST_DB_URL!);
+          try {
+            await adm.query(
+              `INSERT INTO restaurants (id, slug, name) VALUES ($1, 'other-loy-rest', 'Other Loy Rest')`,
+              [restOtherId]
+            );
+            await adm.query(
+              `INSERT INTO outlets (id, restaurant_id, name, gst_rate_bps) VALUES ($1, $2, 'Main', 500)`,
+              [otherOutletId, restOtherId]
+            );
+            await adm.query(
+              `INSERT INTO tables (id, restaurant_id, outlet_id, table_number, qr_token)
+               VALUES ($1, $2, $3, 'T1', 'qr-other-loy-1')`,
+              [otherTableId, restOtherId, otherOutletId]
+            );
+            await adm.query(
+              `INSERT INTO primary_diners (id, restaurant_id, phone_hash, phone_last4)
+               VALUES ($1, $2, 'hash-other-loy', '3333')`,
+              [otherDinerId, restOtherId]
+            );
+            await adm.query(
+              `INSERT INTO table_sessions (id, restaurant_id, table_id, join_code, primary_diner_id, status)
+               VALUES ($1, $2, $3, '3333', $4, 'closed')`,
+              [otherSessId, restOtherId, otherTableId, otherDinerId]
+            );
+            await adm.query(
+              `INSERT INTO bills (id, restaurant_id, table_session_id, status, subtotal_paise, tax_paise, total_paise)
+               VALUES ($1, $2, $3, 'paid', 10000, 500, 10500)`,
+              [otherBillId, restOtherId, otherSessId]
+            );
+          } finally {
+            await adm.end();
+          }
+
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            await client.query(
+              `INSERT INTO primary_diners (id, restaurant_id, phone_hash, phone_last4)
+               VALUES ($1, $2, 'hash-victim-loy', '4444')`,
+              [victimDinerId, RESTAURANT_ID]
+            );
+            await client.query(
+              `INSERT INTO table_sessions (id, restaurant_id, table_id, join_code, primary_diner_id, status)
+               VALUES ($1, $2, $3, '4444', $4, 'closed')`,
+              [victimSessId, RESTAURANT_ID, TABLE_3_ID, victimDinerId]
+            );
+            await client.query(
+              `INSERT INTO bills (id, restaurant_id, table_session_id, status, subtotal_paise, tax_paise, total_paise)
+               VALUES ($1, $2, $3, 'paid', 10000, 500, 10500)`,
+              [victimBillId, RESTAURANT_ID, victimSessId]
+            );
+          });
+
+          const sentCodes: string[] = [];
+          const loySvc = new LoyaltyService(
+            apiPool,
+            {
+              async sendStaffOtpEmail(payload) {
+                sentCodes.push(payload.code);
+              },
+            },
+            "test-otp-secret",
+            "test-phone-secret"
+          );
+
+          // (b) Different diner using victimBillId -> generic ok, bill_id ignored, victim bill unchanged
+          const resVictim = await loySvc.requestOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: "9811110001",
+            email: "attacker-loy@example.com",
+            purpose: "enroll",
+            billId: victimBillId,
+            ip: "10.1.0.1",
+            userAgent: "ua-att-1",
+          });
+          assert.equal(resVictim.ok, true);
+          await loySvc.verifyOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: "9811110001",
+            code: sentCodes.pop()!,
+            purpose: "enroll",
+          });
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            const b = await client.query<{ loyalty_offer_outcome: string | null }>(
+              `SELECT loyalty_offer_outcome FROM bills WHERE id = $1`,
+              [victimBillId]
+            );
+            assert.equal(b.rows[0]?.loyalty_offer_outcome, null);
+          });
+
+          // (c) Different restaurant's billId -> generic ok, bill_id ignored
+          const resCrossRest = await loySvc.requestOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: "9811110002",
+            email: "attacker-loy2@example.com",
+            purpose: "enroll",
+            billId: otherBillId,
+            ip: "10.1.0.2",
+            userAgent: "ua-att-2",
+          });
+          assert.equal(resCrossRest.ok, true);
+          const verifiedCross = await loySvc.verifyOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: "9811110002",
+            code: sentCodes.pop()!,
+            purpose: "enroll",
+          });
+          assert.equal(verifiedCross.card.ledger[0]?.billId, null);
+
+          // (a) Real owner enrolling with own billId -> linked & outcome set to 'accepted'
+          const ownReq = await loySvc.requestOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: "9811110003",
+            email: "owner-loy@example.com",
+            purpose: "enroll",
+            ip: "10.1.0.3",
+            userAgent: "ua-own-3",
+          });
+          assert.equal(ownReq.ok, true);
+          const ownPreVerified = await loySvc.verifyOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: "9811110003",
+            code: sentCodes.pop()!,
+            purpose: "enroll",
+          });
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            await client.query(
+              `INSERT INTO table_sessions (id, restaurant_id, table_id, join_code, primary_diner_id, status)
+               VALUES ($1, $2, $3, '5555', $4, 'closed')`,
+              [ownSessId, RESTAURANT_ID, TABLE_3_ID, ownPreVerified.card.primaryDinerId]
+            );
+            await client.query(
+              `INSERT INTO bills (id, restaurant_id, table_session_id, status, subtotal_paise, tax_paise, total_paise)
+               VALUES ($1, $2, $3, 'paid', 10000, 500, 10500)`,
+              [ownBillId, RESTAURANT_ID, ownSessId]
+            );
+            // Verify verifyOtp SQL links owned bill and updates loyalty_offer_outcome
+            await client.query(
+              `DELETE FROM loyalty_cards WHERE id = $1`,
+              [ownPreVerified.card.id]
+            );
+            await client.query(
+              `DELETE FROM otp_challenges WHERE primary_diner_id = $1`,
+              [ownPreVerified.card.primaryDinerId]
+            );
+          });
+          await loySvc.requestOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: "9811110003",
+            email: "owner-loy@example.com",
+            purpose: "enroll",
+            billId: ownBillId,
+            ip: "10.1.0.4",
+            userAgent: "ua-own-4",
+          });
+          const ownCard = await loySvc.verifyOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: "9811110003",
+            code: sentCodes.pop()!,
+            purpose: "enroll",
+          });
+          assert.equal(ownCard.card.ledger[0]?.billId, ownBillId);
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            const b = await client.query<{ loyalty_offer_outcome: string | null }>(
+              `SELECT loyalty_offer_outcome FROM bills WHERE id = $1`,
+              [ownBillId]
+            );
+            assert.equal(b.rows[0]?.loyalty_offer_outcome, "accepted");
+          });
+        }
+      );
+
+      await t.test(
+        "16) Loyalty redeemReward rejects unowned or cross-restaurant billId with 404",
+        async () => {
+          const otherBillId = "99999999-9999-4999-8999-999999999916";
+          const victimBillId = "99999999-9999-4999-8999-999999999917";
+          const ownBillId = "99999999-9999-4999-8999-99999999991a";
+          const redCardId = "99999999-9999-4999-8999-999999999921";
+          const redDinerId = "99999999-9999-4999-8999-999999999922";
+
+          const loySvc = new LoyaltyService(
+            apiPool,
+            NOOP_EMAIL_SENDER,
+            "test-otp-secret",
+            "test-phone-secret"
+          );
+
+          const card = await withTenantTransaction(apiPool, RESTAURANT_ID, async (client) => {
+            const cardRes = await client.query<{ id: string; primary_diner_id: string }>(
+              `SELECT lc.id, lc.primary_diner_id
+               FROM loyalty_cards lc
+               JOIN bills b ON b.id = $1
+               JOIN table_sessions ts ON ts.id = b.table_session_id AND ts.primary_diner_id = lc.primary_diner_id
+               LIMIT 1`,
+              [ownBillId]
+            );
+            const row = cardRes.rows[0]!;
+            await client.query(`UPDATE loyalty_cards SET stamp_count = 10 WHERE id = $1`, [row.id]);
+            void redCardId;
+            void redDinerId;
+            return row;
+          });
+
+          // (b) Using victimBillId (different diner same restaurant) -> 404
+          await assert.rejects(
+            () =>
+              loySvc.redeemReward({
+                restaurantId: RESTAURANT_ID,
+                loyaltyCardId: card.id,
+                billId: victimBillId,
+                rewardTier: "5_stamp",
+                idempotencyKey: "red-victim-1",
+              }),
+            (err: unknown) => err instanceof LoyaltyServiceError && err.statusCode === 404
+          );
+
+          // (c) Using otherBillId (different restaurant) -> 404
+          await assert.rejects(
+            () =>
+              loySvc.redeemReward({
+                restaurantId: RESTAURANT_ID,
+                loyaltyCardId: card.id,
+                billId: otherBillId,
+                rewardTier: "5_stamp",
+                idempotencyKey: "red-other-rest-1",
+              }),
+            (err: unknown) => err instanceof LoyaltyServiceError && err.statusCode === 404
+          );
+
+          // (a) Real owner succeeds with ownBillId
+          const after = await loySvc.redeemReward({
+            restaurantId: RESTAURANT_ID,
+            loyaltyCardId: card.id,
+            billId: ownBillId,
+            rewardTier: "5_stamp",
+            idempotencyKey: "red-own-1",
+          });
+          assert.equal(after.stampCount, 5);
+        }
+      );
+
+      await t.test(
+        "17) Loyalty requestOtp access returns identical generic response and never inserts primary_diners for unknown phones",
+        async () => {
+          const sentEmails: string[] = [];
+          const loySvc = new LoyaltyService(
+            apiPool,
+            {
+              async sendStaffOtpEmail(payload) {
+                sentEmails.push(payload.to);
+              },
+            },
+            "test-otp-secret",
+            "test-phone-secret"
+          );
+
+          const beforeCount = await withTenantTransaction(apiPool, RESTAURANT_ID, async (c) => {
+            const r = await c.query<{ cnt: string }>(`SELECT COUNT(*)::text AS cnt FROM primary_diners`);
+            return Number(r.rows[0]?.cnt ?? 0);
+          });
+
+          const unknownRes = await loySvc.requestOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: "9899990001",
+            email: "nobody@example.com",
+            purpose: "access",
+            ip: "10.2.0.1",
+            userAgent: "ua-enum-1",
+          });
+
+          const afterUnknownCount = await withTenantTransaction(apiPool, RESTAURANT_ID, async (c) => {
+            const r = await c.query<{ cnt: string }>(`SELECT COUNT(*)::text AS cnt FROM primary_diners`);
+            return Number(r.rows[0]?.cnt ?? 0);
+          });
+          assert.equal(afterUnknownCount, beforeCount, "access OTP must not insert primary_diners");
+
+          const wrongEmailRes = await loySvc.requestOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: "9811110003",
+            email: "wrong-email@example.com",
+            purpose: "access",
+            ip: "10.2.0.2",
+            userAgent: "ua-enum-2",
+          });
+
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (c) => {
+            await c.query(
+              `UPDATE otp_challenges
+               SET created_at = now() - interval '2 minutes'
+               WHERE email_normalized = 'owner-loy@example.com'`
+            );
+          });
+
+          const matchRes = await loySvc.requestOtp({
+            restaurantSlug: "scenario-bistro",
+            phone: "9811110003",
+            email: "owner-loy@example.com",
+            purpose: "access",
+            ip: "10.2.0.3",
+            userAgent: "ua-enum-3",
+          });
+
+          assert.deepEqual(unknownRes, wrongEmailRes);
+          assert.deepEqual(wrongEmailRes, matchRes);
+          assert.deepEqual(sentEmails, ["owner-loy@example.com"]);
+        }
+      );
+
+      await t.test(
+        "18) Checking one allergy-held order keeps a second allergy-held order at the same table blocked",
+        async () => {
+          const alTableId = "99999999-9999-4999-8999-999999999930";
+          const alSessId = "99999999-9999-4999-8999-999999999931";
+          const order1Id = "99999999-9999-4999-8999-999999999932";
+          const order2Id = "99999999-9999-4999-8999-999999999933";
+          const assignedWaiterId = await withTenantTransaction(apiPool, RESTAURANT_ID, async (c) => {
+            const r = await c.query<{ assigned_waiter_id: string }>(
+              `SELECT assigned_waiter_id FROM tables WHERE id = $1`,
+              [TABLE_1_ID]
+            );
+            return r.rows[0]!.assigned_waiter_id;
+          });
+
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (c) => {
+            await c.query(
+              `INSERT INTO tables (id, restaurant_id, outlet_id, table_number, qr_token, assigned_waiter_id)
+               VALUES ($1, $2, $3, 'T-AL1', 'qr-al-test-1', $4)`,
+              [alTableId, RESTAURANT_ID, OUTLET_ID, assignedWaiterId]
+            );
+            await c.query(
+              `INSERT INTO table_sessions (id, restaurant_id, table_id, join_code, status, allergy_hold)
+               VALUES ($1, $2, $3, '7777', 'active', true)`,
+              [alSessId, RESTAURANT_ID, alTableId]
+            );
+            await c.query(
+              `INSERT INTO orders (id, restaurant_id, table_session_id, status, allergy_hold, subtotal_paise, tax_paise, total_paise, idempotency_key)
+               VALUES
+                 ($1, $3, $4, 'Allergy check pending', true, 10000, 500, 10500, 'al-idem-1'),
+                 ($2, $3, $4, 'Allergy check pending', true, 10000, 500, 10500, 'al-idem-2')`,
+              [order1Id, order2Id, RESTAURANT_ID, alSessId]
+            );
+          });
+
+          const ordersSvc = new OrdersService(apiPool, new MenuService(apiPool));
+          const checked1 = await ordersSvc.recordAllergyCheckAndAccept(
+            RESTAURANT_ID,
+            assignedWaiterId,
+            order1Id,
+            "waiter"
+          );
+          assert.equal(checked1.status, "Accepted");
+
+          // Second held order MUST remain blocked from acceptOrder
+          await assert.rejects(
+            () => ordersSvc.acceptOrder(RESTAURANT_ID, assignedWaiterId, order2Id),
+            (err: unknown) =>
+              err instanceof OrderServiceError &&
+              err.statusCode === 409 &&
+              err.code === "ALLERGY_CHECK_REQUIRED"
+          );
+        }
+      );
+
+      await t.test(
+        "19) stamp_ledger_entries rejects a second earned stamp for the same bill even across different days",
+        async () => {
+          const dupDinerId = "99999999-9999-4999-8999-999999999941";
+          const dupCardId = "99999999-9999-4999-8999-999999999942";
+          const dupSessId = "99999999-9999-4999-8999-999999999943";
+          const dupBillId = "99999999-9999-4999-8999-999999999944";
+
+          await withTenantTransaction(apiPool, RESTAURANT_ID, async (c) => {
+            await c.query(
+              `INSERT INTO primary_diners (id, restaurant_id, phone_hash, phone_last4)
+               VALUES ($1, $2, 'hash-dup-bill-earn', '8888')`,
+              [dupDinerId, RESTAURANT_ID]
+            );
+            await c.query(
+              `INSERT INTO loyalty_cards (id, restaurant_id, primary_diner_id, verified_email, stamp_count)
+               VALUES ($1, $2, $3, 'dup-bill@example.com', 0)`,
+              [dupCardId, RESTAURANT_ID, dupDinerId]
+            );
+            await c.query(
+              `INSERT INTO table_sessions (id, restaurant_id, table_id, join_code, primary_diner_id, status)
+               VALUES ($1, $2, $3, '8888', $4, 'closed')`,
+              [dupSessId, RESTAURANT_ID, TABLE_3_ID, dupDinerId]
+            );
+            await c.query(
+              `INSERT INTO bills (id, restaurant_id, table_session_id, status, subtotal_paise, tax_paise, total_paise)
+               VALUES ($1, $2, $3, 'paid', 10000, 500, 10500)`,
+              [dupBillId, RESTAURANT_ID, dupSessId]
+            );
+            // Seed yesterday's earned stamp for dupBillId
+            await c.query(
+              `INSERT INTO stamp_ledger_entries (restaurant_id, loyalty_card_id, primary_diner_id, bill_id, earned_date, delta, entry_type)
+               VALUES ($1, $2, $3, $4, CURRENT_DATE - 1, 1, 'earn')`,
+              [RESTAURANT_ID, dupCardId, dupDinerId, dupBillId]
+            );
+            await c.query(
+              `UPDATE loyalty_cards SET stamp_count = 1 WHERE id = $1`,
+              [dupCardId]
+            );
+          });
+
+          // Attempting a second earned stamp today via issueStampForPaidBill must return issued: false
+          const loySvc = new LoyaltyService(
+            apiPool,
+            NOOP_EMAIL_SENDER,
+            "test-otp-secret",
+            "test-phone-secret"
+          );
+          const secondAttempt = await loySvc.issueStampForPaidBill(RESTAURANT_ID, dupBillId);
+          assert.equal(secondAttempt.issued, false);
+
+          // Direct INSERT on a different earned_date must fail with unique violation (23505)
+          await assert.rejects(
+            () =>
+              withTenantTransaction(apiPool, RESTAURANT_ID, async (c) => {
+                await c.query(
+                  `INSERT INTO stamp_ledger_entries (restaurant_id, loyalty_card_id, primary_diner_id, bill_id, earned_date, delta, entry_type)
+                   VALUES ($1, $2, $3, $4, CURRENT_DATE + 1, 1, 'earn')`,
+                  [RESTAURANT_ID, dupCardId, dupDinerId, dupBillId]
+                );
+              }),
+            (err: unknown) =>
+              typeof err === "object" &&
+              err !== null &&
+              (err as { code?: string }).code === "23505"
+          );
+        }
+      );
     } finally {
       await apiPool.end();
     }

@@ -1,11 +1,15 @@
+import crypto from "node:crypto";
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
 import cors from "cors";
+import helmet from "helmet";
 import type { Pool } from "pg";
-import type { ApiErrorResponse } from "@restaurant/shared";
+import { API_PATHS, type ApiErrorResponse } from "@restaurant/shared";
 import type { ApiConfig } from "./config/env.js";
 import { createHealthRouter } from "./modules/health/health.routes.js";
 import { createPrototypeRouter } from "./modules/prototype/prototype.routes.js";
 import { createCsrfMiddleware } from "./middleware/csrf.js";
+import { createApiRateLimiters } from "./middleware/rate-limit.js";
+import { configureSecurityLogSecret, logSecurityEvent } from "./security/security-log.js";
 import { createEmailSender, E2eMemoryEmailSender, type EmailSender } from "./auth/email-sender.js";
 import {
   StaffAuthService,
@@ -102,6 +106,50 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
   app.disable("x-powered-by");
   app.set("trust proxy", 1);
 
+  if (config.logHashSecret) {
+    configureSecurityLogSecret(config.logHashSecret);
+  }
+
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const reqWithId = req as Request & { requestId?: string };
+    reqWithId.requestId = crypto.randomUUID();
+    res.setHeader("X-Request-Id", reqWithId.requestId);
+    res.on("finish", () => {
+      if (res.statusCode === 401 || res.statusCode === 403) {
+        logSecurityEvent({
+          event: res.statusCode === 401 ? "access_denied_401" : "access_denied_403",
+          requestId: reqWithId.requestId,
+          ip: req.ip || "unknown",
+          actorType: req.staffSession
+            ? "staff"
+            : req.guestSession
+              ? "guest"
+              : "anonymous",
+          actorId: req.staffSession?.staffId ?? req.guestSession?.tableSessionId,
+          restaurantId: req.staffSession?.restaurantId ?? req.guestSession?.restaurantId,
+          route: `${req.method} ${req.path}`,
+          outcome: `http_${res.statusCode}`,
+        });
+      }
+    });
+    next();
+  });
+
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        useDefaults: false,
+        directives: {
+          defaultSrc: ["'none'"],
+        },
+      },
+      hsts: {
+        maxAge: 15_552_000,
+        includeSubDomains: true,
+      },
+    })
+  );
+
   app.use(
     cors({
       origin: config.frontendOrigin,
@@ -118,6 +166,45 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
     })
   );
   app.use(createCsrfMiddleware(config.frontendOrigin));
+
+  const rateLimitHashSecret =
+    config.otpHmacSecret ?? "rate-limit-fallback-secret-test-only";
+  const rateLimiters = createApiRateLimiters({
+    hashSecret: rateLimitHashSecret,
+    onRateLimited: (req, routeLabel) => {
+      logSecurityEvent({
+        event: "rate_limited",
+        requestId: (req as Request & { requestId?: string }).requestId,
+        ip: req.ip || "unknown",
+        actorType: req.staffSession ? "staff" : req.guestSession ? "guest" : "anonymous",
+        actorId: req.staffSession?.staffId ?? req.guestSession?.tableSessionId,
+        restaurantId: req.staffSession?.restaurantId ?? req.guestSession?.restaurantId,
+        route: `${req.method} ${req.path} (${routeLabel})`,
+        outcome: "http_429",
+      });
+    },
+  });
+  app.use(rateLimiters.global);
+  app.use(rateLimiters.globalSession);
+  app.post(
+    API_PATHS.STAFF_AUTH_REQUEST_OTP,
+    rateLimiters.staffRequestOtpIp,
+    rateLimiters.staffRequestOtpEmail
+  );
+  app.post(API_PATHS.STAFF_AUTH_VERIFY_OTP, rateLimiters.staffVerifyOtpIp);
+  app.post(
+    API_PATHS.LOYALTY_OTP_REQUEST,
+    rateLimiters.loyaltyOtpIp,
+    rateLimiters.loyaltyOtpPhone
+  );
+  app.post(
+    API_PATHS.LOYALTY_OTP_VERIFY,
+    rateLimiters.loyaltyOtpIp,
+    rateLimiters.loyaltyOtpPhone
+  );
+  app.get(API_PATHS.GUEST_JOIN_INFO, rateLimiters.guestJoinIp);
+  app.post(API_PATHS.GUEST_JOIN, rateLimiters.guestJoinIp);
+  app.post(API_PATHS.PAYMENTS_WEBHOOK, rateLimiters.paymentsWebhookIp);
 
   // Health & prototype status (never queries database)
   app.use(createHealthRouter(config));
@@ -169,7 +256,15 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
       sarvamImportDocAi,
       sarvamImportChat.sendChatCompletion
     );
-    app.use(createMenuImportRouter(deps.pool, menuImportService));
+    app.use(
+      createMenuImportRouter(deps.pool, menuImportService, {
+        uploadLimiters: [
+          rateLimiters.menuImportUploadConcurrency,
+          rateLimiters.menuImportUploadIp,
+          rateLimiters.menuImportUploadRestaurant,
+        ],
+      })
+    );
 
     const kitchenService = new KitchenService(deps.pool, deps.kitchenEvents);
     app.use(createKitchenRouter(deps.pool, kitchenService));

@@ -26,6 +26,7 @@ export interface ApiConfig {
   aiPriceOutputPerMPaise: number;
   otpHmacSecret?: string;
   phoneHmacSecret?: string;
+  logHashSecret?: string;
   razorpayKeyId?: string;
   razorpayKeySecret?: string;
   razorpayWebhookSecret?: string;
@@ -120,6 +121,11 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     Number.parseFloat(env.AI_PRICE_OUTPUT_PER_M_PAISE ?? "2500") || 2500
   );
 
+  const logHashSecret = env.LOG_HASH_SECRET?.trim() || undefined;
+  if (!logHashSecret && rawEnv !== "test") {
+    throw new Error(`LOG_HASH_SECRET is required in "${rawEnv}" environment.`);
+  }
+
   return {
     port,
     environment: rawEnv as AppEnvironment,
@@ -142,6 +148,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     aiPriceOutputPerMPaise,
     otpHmacSecret: env.OTP_HMAC_SECRET?.trim() || undefined,
     phoneHmacSecret: env.PHONE_HMAC_SECRET?.trim() || undefined,
+    logHashSecret,
     razorpayKeyId,
     razorpayKeySecret: env.RAZORPAY_KEY_SECRET?.trim() || undefined,
     razorpayWebhookSecret: env.RAZORPAY_WEBHOOK_SECRET?.trim() || undefined,

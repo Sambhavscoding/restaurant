@@ -6,6 +6,7 @@ import type {
   StaffSessionDto,
 } from "@restaurant/shared";
 import { withTenantTransaction } from "../db/tenant-context.js";
+import { logSecurityEvent } from "../security/security-log.js";
 import type { EmailSender } from "./email-sender.js";
 import {
   generateSessionToken,
@@ -78,6 +79,13 @@ export class StaffAuthService {
 
     const staff = lookup.rows[0];
     if (!staff || !staff.is_active) {
+      logSecurityEvent({
+        event: "otp_request_unknown_or_limited",
+        ip: params.ip,
+        actorType: "anonymous",
+        route: "POST /api/auth/staff/request-otp",
+        outcome: "unknown_or_inactive",
+      });
       return {
         ok: true,
         message: "If an active staff account exists, a one-time code has been sent.",
@@ -111,18 +119,54 @@ export class StaffAuthService {
 
       const stats = rateRes.rows[0];
       if (stats?.seconds_since_last !== null && Number(stats.seconds_since_last) < OTP_POLICY.RESEND_COOLDOWN_SECONDS) {
+        logSecurityEvent({
+          event: "otp_request_unknown_or_limited",
+          ip: params.ip,
+          actorType: "staff",
+          actorId: staff.staff_id,
+          restaurantId: staff.restaurant_id,
+          route: "POST /api/auth/staff/request-otp",
+          outcome: "cooldown",
+        });
         throw new AuthServiceError(429, "OTP_COOLDOWN", "Please wait 60 seconds before requesting another code.");
       }
       if (Number(stats?.recent_15m ?? 0) >= OTP_POLICY.MAX_SENDS_15M) {
+        logSecurityEvent({
+          event: "otp_request_unknown_or_limited",
+          ip: params.ip,
+          actorType: "staff",
+          actorId: staff.staff_id,
+          restaurantId: staff.restaurant_id,
+          route: "POST /api/auth/staff/request-otp",
+          outcome: "rate_limit_15m",
+        });
         throw new AuthServiceError(429, "OTP_RATE_LIMIT", "Too many OTP requests; try again later.");
       }
       if (Number(stats?.recent_24h ?? 0) >= OTP_POLICY.MAX_SENDS_24H) {
+        logSecurityEvent({
+          event: "otp_request_unknown_or_limited",
+          ip: params.ip,
+          actorType: "staff",
+          actorId: staff.staff_id,
+          restaurantId: staff.restaurant_id,
+          route: "POST /api/auth/staff/request-otp",
+          outcome: "rate_limit_24h",
+        });
         throw new AuthServiceError(429, "OTP_DAILY_LIMIT", "Daily OTP limit reached for this account.");
       }
       if (
         Number(stats?.ip_15m ?? 0) >= OTP_POLICY.MAX_SENDS_IP_15M ||
         Number(stats?.device_15m ?? 0) >= OTP_POLICY.MAX_SENDS_DEVICE_15M
       ) {
+        logSecurityEvent({
+          event: "otp_request_unknown_or_limited",
+          ip: params.ip,
+          actorType: "staff",
+          actorId: staff.staff_id,
+          restaurantId: staff.restaurant_id,
+          route: "POST /api/auth/staff/request-otp",
+          outcome: "device_or_ip_limit",
+        });
         throw new AuthServiceError(429, "OTP_DEVICE_LIMIT", "Too many OTP requests from this device or network.");
       }
 
@@ -170,10 +214,20 @@ export class StaffAuthService {
     email: string;
     code: string;
     restaurantSlug?: string;
+    ip?: string;
+    requestId?: string;
   }): Promise<{ sessionToken: string; session: StaffSessionDto }> {
     const email = params.email.trim().toLowerCase();
     const code = params.code.trim();
     if (!email || !/^\d{6}$/.test(code)) {
+      logSecurityEvent({
+        event: "otp_verify_failed",
+        requestId: params.requestId,
+        ip: params.ip,
+        actorType: "anonymous",
+        route: "POST /api/auth/staff/verify-otp",
+        outcome: "invalid_format",
+      });
       throw new AuthServiceError(400, "INVALID_OTP_FORMAT", "Email and 6-digit code are required.");
     }
 
@@ -184,6 +238,14 @@ export class StaffAuthService {
 
     const staff = lookup.rows[0];
     if (!staff || !staff.is_active) {
+      logSecurityEvent({
+        event: "otp_verify_failed",
+        requestId: params.requestId,
+        ip: params.ip,
+        actorType: "anonymous",
+        route: "POST /api/auth/staff/verify-otp",
+        outcome: "unknown_or_inactive",
+      });
       throw new AuthServiceError(401, "INVALID_CREDENTIALS", "Invalid or expired code.");
     }
 
@@ -236,6 +298,16 @@ export class StaffAuthService {
              WHERE id = $1 AND purpose = 'staff_login'`,
             [challenge.id, nextAttempts, invalidate]
           );
+          logSecurityEvent({
+            event: invalidate ? "otp_locked" : "otp_verify_failed",
+            requestId: params.requestId,
+            ip: params.ip,
+            actorType: "staff",
+            actorId: staff.staff_id,
+            restaurantId: staff.restaurant_id,
+            route: "POST /api/auth/staff/verify-otp",
+            outcome: invalidate ? "max_attempts_reached" : "wrong_code",
+          });
           return {
             error: new AuthServiceError(401, "INVALID_CREDENTIALS", "Invalid or expired code."),
           };
