@@ -91,8 +91,9 @@ test.describe("Loyalty Enrollment, Same-Day Rule, OTP Rate Limits & Redemption",
     const admin = await createRoleContext(browser, "admin", baseURL);
 
     try {
-      const phone = "+91 98765 43210";
-      const email = "diner1@demo-bistro.test";
+      const phoneSuffix = String(Math.floor(100000000 + Math.random() * 899999999));
+      const phone = `+91 9${phoneSuffix.slice(0, 4)} ${phoneSuffix.slice(4)}`;
+      const email = `diner1-${phoneSuffix}@demo-bistro.test`;
 
       await joinTableAsController(diner1, {
         qrToken: E2E_FIXTURE.tables.t1.qrToken,

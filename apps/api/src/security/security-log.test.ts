@@ -278,8 +278,8 @@ test("SEC-07: webhook, csrf, rate_limit, session_invalid, and upload_rejected em
     });
     assert.equal(uploadRes.status, 400);
 
-    // 5. rate_limited (6th request-otp from same IP)
-    for (let i = 1; i <= 6; i += 1) {
+    // 5. rate_limited (4th request-otp for same email hits 3/15m per-email cap)
+    for (let i = 1; i <= 4; i += 1) {
       const r = await fetch(`${baseUrl}${API_PATHS.STAFF_AUTH_REQUEST_OTP}`, {
         method: "POST",
         headers: {
@@ -287,12 +287,12 @@ test("SEC-07: webhook, csrf, rate_limit, session_invalid, and upload_rejected em
           "X-Requested-With": "fetch",
         },
         body: JSON.stringify({
-          email: `r${i}-${secretEmail}`,
+          email: `r-${secretEmail}`,
           phone: secretPhone,
           code: secretOtp,
         }),
       });
-      if (i === 6) {
+      if (i === 4) {
         assert.equal(r.status, 429);
       }
     }

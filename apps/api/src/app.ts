@@ -171,6 +171,7 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
     config.otpHmacSecret ?? "rate-limit-fallback-secret-test-only";
   const rateLimiters = createApiRateLimiters({
     hashSecret: rateLimitHashSecret,
+    pool: deps.pool,
     onRateLimited: (req, routeLabel) => {
       logSecurityEvent({
         event: "rate_limited",
@@ -184,6 +185,7 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
       });
     },
   });
+  app.use(rateLimiters.resolveSessionBucket);
   app.use(rateLimiters.global);
   app.use(rateLimiters.globalSession);
   app.post(
@@ -195,12 +197,12 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
   app.post(
     API_PATHS.LOYALTY_OTP_REQUEST,
     rateLimiters.loyaltyOtpIp,
-    rateLimiters.loyaltyOtpPhone
+    rateLimiters.loyaltyOtpRequestPhone
   );
   app.post(
     API_PATHS.LOYALTY_OTP_VERIFY,
     rateLimiters.loyaltyOtpIp,
-    rateLimiters.loyaltyOtpPhone
+    rateLimiters.loyaltyOtpVerifyPhone
   );
   app.get(API_PATHS.GUEST_JOIN_INFO, rateLimiters.guestJoinIp);
   app.post(API_PATHS.GUEST_JOIN, rateLimiters.guestJoinIp);

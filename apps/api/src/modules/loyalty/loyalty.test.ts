@@ -935,3 +935,60 @@ test("Ownership sweep: recordOfferOutcome enforces primary_diner_id ownership (r
     (err: unknown) => err instanceof LoyaltyServiceError && err.statusCode === 404
   );
 });
+
+test("SEC-09: loyalty session cookie sets HttpOnly, SameSite=Lax, and Secure when frontendOrigin is https", async () => {
+  const express = (await import("express")).default;
+  const { createLoyaltyRouter, LOYALTY_SESSION_COOKIE_NAME } = await import(
+    "./loyalty.routes.js"
+  );
+  const { API_PATHS } = await import("@restaurant/shared");
+
+  async function verifyCookieForOrigin(frontendOrigin: string): Promise<string> {
+    const config = loadApiConfig({
+      NODE_ENV: "test",
+      PROTOTYPE_DATA_MODE: "dummy",
+      PAYMENT_MODE: "test_only",
+      FRONTEND_ORIGIN: frontendOrigin,
+    });
+    const fakeService = {
+      verifyOtp: async () => ({
+        sessionToken: "tok-loyalty-cookie-test",
+        card: { id: "card-1" },
+      }),
+    };
+    const app = express();
+    app.use(express.json());
+    app.use(createLoyaltyRouter(config, {} as never, fakeService as never));
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise<void>((resolve) => server.once("listening", resolve));
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const res = await fetch(`${baseUrl}${API_PATHS.LOYALTY_OTP_VERIFY}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          restaurantSlug: "demo",
+          phone: "9876543210",
+          code: "123456",
+          purpose: "access",
+        }),
+      });
+      assert.equal(res.status, 200);
+      const setCookie = res.headers.get("set-cookie") ?? "";
+      assert.ok(setCookie.startsWith(`${LOYALTY_SESSION_COOKIE_NAME}=`));
+      return setCookie;
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+
+  const httpsCookie = await verifyCookieForOrigin("https://parosa.example.com");
+  assert.match(httpsCookie, /;\s*HttpOnly/i);
+  assert.match(httpsCookie, /;\s*SameSite=Lax/i);
+  assert.match(httpsCookie, /;\s*Secure/i);
+
+  const httpCookie = await verifyCookieForOrigin("http://localhost:3000");
+  assert.match(httpCookie, /;\s*HttpOnly/i);
+  assert.match(httpCookie, /;\s*SameSite=Lax/i);
+  assert.doesNotMatch(httpCookie, /;\s*Secure/i);
+});

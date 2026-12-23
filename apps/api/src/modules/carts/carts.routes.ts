@@ -11,6 +11,16 @@ import {
   type UpdateCartItemRequest,
 } from "@restaurant/shared";
 import { requireGuestAuth } from "../../middleware/guest-auth.middleware.js";
+import { validateBody, validateParams } from "../../middleware/validate.js";
+import {
+  cartAddItemSchema,
+  cartApplyProposalSchema,
+  cartCreateProposalSchema,
+  cartItemIdParamsSchema,
+  cartSubmitSchema,
+  cartUpdateItemSchema,
+  tableCartItemParamsSchema,
+} from "../../security/validation-schemas.js";
 import {
   requireRole,
   requireStaffAuth,
@@ -72,6 +82,7 @@ export function createCartsRouter(
   router.post(
     API_PATHS.CART_ITEMS,
     guestAuth,
+    validateBody(cartAddItemSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<AddCartItemRequest>;
@@ -95,6 +106,8 @@ export function createCartsRouter(
   router.patch(
     `${API_PATHS.CART_ITEMS}/:cartItemId`,
     guestAuth,
+    validateParams(cartItemIdParamsSchema),
+    validateBody(cartUpdateItemSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<UpdateCartItemRequest>;
@@ -141,6 +154,7 @@ export function createCartsRouter(
   router.post(
     API_PATHS.CART_PROPOSALS,
     guestAuth,
+    validateBody(cartCreateProposalSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<CreateCartProposalRequest>;
@@ -162,6 +176,7 @@ export function createCartsRouter(
   router.post(
     API_PATHS.CART_APPLY_PROPOSAL,
     guestAuth,
+    validateBody(cartApplyProposalSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<ApplyCartProposalRequest>;
@@ -183,6 +198,7 @@ export function createCartsRouter(
   router.post(
     API_PATHS.CART_SUBMIT,
     guestAuth,
+    validateBody(cartSubmitSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<SubmitCartRequest>;
@@ -224,6 +240,8 @@ export function createCartsRouter(
     staffAuth,
     waiterOrAdmin,
     assignedOrAdmin,
+    validateParams(tableCartItemParamsSchema),
+    validateBody(cartUpdateItemSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const sessionId = await resolveActiveSessionForTable(

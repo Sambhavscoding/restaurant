@@ -43,7 +43,8 @@ test.describe("Staff Management", () => {
       await expect(adminPage.getByRole("heading", { name: "Provision Staff Member" })).toBeVisible();
 
       // 1. Admin adds a waiter via UI
-      const newWaiterEmail = "new-waiter@demo-bistro.test";
+      const staffTag = String(Math.floor(100000 + Math.random() * 899999));
+      const newWaiterEmail = `new-waiter-${staffTag}@demo-bistro.test`;
       await adminPage.getByLabel("Email").fill(newWaiterEmail);
       await adminPage.getByLabel("Display Name").fill("Kabir Waiter");
       await adminPage.getByLabel("Role").selectOption("waiter");
@@ -79,7 +80,7 @@ test.describe("Staff Management", () => {
 
       // 2. Duplicate emails (case and spaces) refused
       await adminGuard.allowingStatuses([409], async () => {
-        await adminPage.getByLabel("Email").fill("NEW-WAITER@Demo-Bistro.TEST");
+        await adminPage.getByLabel("Email").fill(newWaiterEmail.toUpperCase());
         await adminPage.getByLabel("Display Name").fill("Kabir Duplicate");
         await adminPage.getByRole("button", { name: "Add Staff Account" }).click();
         await expect(
@@ -90,7 +91,7 @@ test.describe("Staff Management", () => {
       const dupApiRes = await adminCtx.request.post(API_PATHS.STAFF_MEMBERS, {
         headers: { "X-Requested-With": "fetch" },
         data: {
-          email: "  New-Waiter@Demo-Bistro.Test  ",
+          email: `  ${newWaiterEmail.toUpperCase()}  `,
           displayName: "Kabir Spaces",
           role: "waiter",
         },

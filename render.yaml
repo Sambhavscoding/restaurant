@@ -3,7 +3,7 @@ services:
     name: restaurant-api
     runtime: node
     plan: starter
-    buildCommand: npm install && npm run build --workspace=@restaurant/shared && npm run build --workspace=@restaurant/api
+    buildCommand: npm install && npm run build --workspace=@restaurant/shared && npm run build:prod --workspace=@restaurant/api
     startCommand: npm run start --workspace=@restaurant/api
     healthCheckPath: /health
     envVars:

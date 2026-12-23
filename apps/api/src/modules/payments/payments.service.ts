@@ -2,6 +2,7 @@ import type { Pool } from "pg";
 import type { BillDto, PaymentAttemptDto, PaymentMethod } from "@restaurant/shared";
 import { withTenantTransaction, type QueryableClient } from "../../db/tenant-context.js";
 import { logSecurityEvent } from "../../security/security-log.js";
+import { paymentWebhookBodySchema } from "../../security/validation-schemas.js";
 import {
   BillingService,
   mapBill,
@@ -546,7 +547,22 @@ export class PaymentsService {
       );
     }
 
-    const { eventId, providerPaymentId, billId, amountPaise, status, failureReason } = params.payload;
+    const parsedWebhook = paymentWebhookBodySchema.safeParse(params.payload ?? {});
+    if (!parsedWebhook.success) {
+      const fields = Array.from(
+        new Set(parsedWebhook.error.issues.map((i) => i.path.join(".") || "(root)"))
+      );
+      throw new PaymentsServiceError(
+        "VALIDATION_ERROR",
+        fields.length > 0
+          ? `Invalid body fields: ${fields.join(", ")}`
+          : "Invalid webhook payload.",
+        400
+      );
+    }
+
+    const { eventId, providerPaymentId, billId, amountPaise, status, failureReason } =
+      parsedWebhook.data;
     if (!eventId || !providerPaymentId || !billId || typeof amountPaise !== "number" || !status) {
       throw new PaymentsServiceError("INVALID_WEBHOOK_PAYLOAD", "Malformed webhook payload.", 400);
     }
