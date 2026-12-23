@@ -44,7 +44,12 @@ test("SEC-06: extractMarkdownFromZip rejects archive exceeding 10 MiB uncompress
   );
 });
 
-test("SEC-06: extractMarkdownFromZip rejects path separators and .. traversal names", () => {
+test("SEC-06: extractMarkdownFromZip allows safe nested paths and rejects traversal/absolute/backslash names", () => {
+  const safeNestedZip = zipSync({
+    "output/menu.md": strToU8("# Nested Menu\n- Dal Makhani 160"),
+  });
+  assert.match(extractMarkdownFromZip(safeNestedZip), /Dal Makhani/);
+
   const traversalZip = zipSync({
     "../evil.md": strToU8("bad"),
   });
@@ -56,11 +61,33 @@ test("SEC-06: extractMarkdownFromZip rejects path separators and .. traversal na
       /path characters/i.test(err.message)
   );
 
-  const nestedZip = zipSync({
-    "sub/menu.md": strToU8("nested"),
+  const nestedTraversalZip = zipSync({
+    "output/../evil.md": strToU8("bad"),
   });
   assert.throws(
-    () => extractMarkdownFromZip(nestedZip),
+    () => extractMarkdownFromZip(nestedTraversalZip),
+    (err: unknown) =>
+      err instanceof SarvamDocAiError &&
+      err.code === "MALFORMED_RESPONSE" &&
+      /path characters/i.test(err.message)
+  );
+
+  const absZip = zipSync({
+    "/abs/menu.md": strToU8("abs"),
+  });
+  assert.throws(
+    () => extractMarkdownFromZip(absZip),
+    (err: unknown) =>
+      err instanceof SarvamDocAiError &&
+      err.code === "MALFORMED_RESPONSE" &&
+      /path characters/i.test(err.message)
+  );
+
+  const backslashZip = zipSync({
+    "sub\\menu.md": strToU8("backslash"),
+  });
+  assert.throws(
+    () => extractMarkdownFromZip(backslashZip),
     (err: unknown) =>
       err instanceof SarvamDocAiError &&
       err.code === "MALFORMED_RESPONSE" &&

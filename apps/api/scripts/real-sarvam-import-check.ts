@@ -10,6 +10,8 @@
  * Optional: pass --save-sample to write the generated synthetic PDF to /tmp or scratch.
  */
 import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
 import type { AddressInfo } from "node:net";
 import pg from "pg";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
@@ -206,9 +208,30 @@ async function main(): Promise<void> {
   const cookieHeader = `${STAFF_SESSION_COOKIE_NAME}=${sessionToken}`;
 
   try {
-    const pdfBytes = await buildSyntheticMenuPdf();
+    const fileFlagIdx = process.argv.indexOf("--file");
+    const customFilePath = fileFlagIdx >= 0 ? process.argv[fileFlagIdx + 1] : undefined;
+    let uploadBytes: Buffer;
+    let uploadName: string;
+    let uploadMime: string;
+    if (customFilePath) {
+      uploadBytes = await fs.readFile(customFilePath);
+      const ext = path.extname(customFilePath).toLowerCase();
+      uploadMime =
+        ext === ".jpg" || ext === ".jpeg"
+          ? "image/jpeg"
+          : ext === ".png"
+            ? "image/png"
+            : "application/pdf";
+      uploadName = path.basename(customFilePath);
+      console.log(`Using supplied menu file: ${uploadName} (${uploadMime}, ${uploadBytes.length} bytes)`);
+    } else {
+      uploadBytes = await buildSyntheticMenuPdf();
+      uploadName = "synthetic-menu.pdf";
+      uploadMime = "application/pdf";
+    }
+
     const form = new FormData();
-    form.append("file", new Blob([new Uint8Array(pdfBytes)], { type: "application/pdf" }), "synthetic-menu.pdf");
+    form.append("file", new Blob([new Uint8Array(uploadBytes)], { type: uploadMime }), uploadName);
 
     const uploadRes = await fetch(`${baseUrl}${API_PATHS.ADMIN_MENU_IMPORTS}`, {
       method: "POST",
@@ -222,7 +245,7 @@ async function main(): Promise<void> {
       throw new Error(`Upload failed: HTTP ${uploadRes.status}`);
     }
     const { job: initialJob } = (await uploadRes.json()) as { job: MenuImportJobDto };
-    console.log(`Uploaded synthetic menu PDF. jobId=${initialJob.id} status=${initialJob.status}`);
+    console.log(`Uploaded menu file. jobId=${initialJob.id} status=${initialJob.status}`);
 
     const deadline = Date.now() + POLL_TIMEOUT_MS;
     let job: MenuImportJobDto = initialJob;

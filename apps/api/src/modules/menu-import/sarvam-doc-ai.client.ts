@@ -124,7 +124,13 @@ export function extractMarkdownFromZip(zipBytes: Uint8Array): string {
         return false;
       }
       const name = file.name;
-      if (name.includes("/") || name.includes("\\") || name.includes("..")) {
+      const segments = name.split("/");
+      if (
+        name.startsWith("/") ||
+        name.includes("\\") ||
+        name.includes("\0") ||
+        segments.some((seg) => seg === "..")
+      ) {
         rejectedReason = "Archive entry contains disallowed path characters.";
         return false;
       }
