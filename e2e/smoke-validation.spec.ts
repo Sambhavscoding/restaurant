@@ -142,6 +142,9 @@ const TINY_PNG_BYTES = Buffer.from(
 );
 
 // Shared state across sequential flows a -> j
+const SMOKE_SUFFIX = String(Math.floor(100000000 + Math.random() * 899999999));
+const SMOKE_T1_PHONE = `+91 9${SMOKE_SUFFIX.slice(0, 4)} ${SMOKE_SUFFIX.slice(4)}`;
+const SMOKE_LOYALTY_EMAIL = `smoke-loyalty-${SMOKE_SUFFIX}@demo-bistro.test`;
 let t1OrderId = "";
 let t1CartVersion = 0;
 
@@ -204,7 +207,7 @@ test.describe("Smoke Validation (Flows a-j)", () => {
       await expect(page.getByText(`Table ${E2E_FIXTURE.tables.t1.tableNumber}`)).toBeVisible();
 
       await page.getByPlaceholder("4829").fill(E2E_FIXTURE.tables.t1.joinCode);
-      await page.getByPlaceholder("+91 98765 43210").fill("+91 98765 43210");
+      await page.getByPlaceholder("+91 98765 43210").fill(SMOKE_T1_PHONE);
       await page.getByRole("button", { name: "Join & Control Table" }).click();
       await expect(
         page.getByText(`Controller for Table ${E2E_FIXTURE.tables.t1.tableNumber}`)
@@ -239,6 +242,7 @@ test.describe("Smoke Validation (Flows a-j)", () => {
       await joinTableAsController(dinerCtx, {
         qrToken: E2E_FIXTURE.tables.t1.qrToken,
         joinCode: E2E_FIXTURE.tables.t1.joinCode,
+        phone: SMOKE_T1_PHONE,
       });
 
       const dbMenu = await getDbMenuItems(E2E_FIXTURE.restaurantId);
@@ -298,6 +302,7 @@ test.describe("Smoke Validation (Flows a-j)", () => {
       await joinTableAsController(dinerCtx, {
         qrToken: E2E_FIXTURE.tables.t1.qrToken,
         joinCode: E2E_FIXTURE.tables.t1.joinCode,
+        phone: SMOKE_T1_PHONE,
       });
 
       const page = await dinerCtx.newPage();
@@ -421,6 +426,7 @@ test.describe("Smoke Validation (Flows a-j)", () => {
       await joinTableAsController(dinerCtx, {
         qrToken: E2E_FIXTURE.tables.t1.qrToken,
         joinCode: E2E_FIXTURE.tables.t1.joinCode,
+        phone: SMOKE_T1_PHONE,
       });
 
       const dinerPage = await dinerCtx.newPage();
@@ -537,8 +543,8 @@ test.describe("Smoke Validation (Flows a-j)", () => {
     const startIdx = VALIDATION_AND_ERROR_ISSUES.length;
     const dinerCtx = await createRoleContext(browser, "diner", baseURL);
     try {
-      const phone = "+91 98765 43210"; // owner of T1 paid bill from flow g
-      const email = "smoke-loyalty@demo-bistro.test";
+      const phone = SMOKE_T1_PHONE; // owner of T1 paid bill from flow g
+      const email = SMOKE_LOYALTY_EMAIL;
       const t1Bill = await getDbBillForSession(E2E_FIXTURE.tables.t1.sessionId);
       expect(t1Bill).not.toBeNull();
 

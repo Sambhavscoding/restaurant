@@ -12,12 +12,20 @@ export type E2eRole = "diner" | "admin" | "waiter" | "kitchen";
  * For staff roles, seeds a staff_sessions row in the local E2E database and sets the
  * session cookie directly on the context.
  */
+export function randomTestIp(): string {
+  const bytes = crypto.randomBytes(3);
+  return `10.${bytes[0]}.${bytes[1]}.${(bytes[2]! % 253) + 1}`;
+}
+
 export async function createRoleContext(
   browser: Browser,
   role: E2eRole,
   baseURL = "http://localhost:3010"
 ): Promise<BrowserContext> {
-  const context = await browser.newContext({ baseURL });
+  const context = await browser.newContext({
+    baseURL,
+    extraHTTPHeaders: { "X-Forwarded-For": randomTestIp() },
+  });
   if (role === "diner") {
     return context;
   }

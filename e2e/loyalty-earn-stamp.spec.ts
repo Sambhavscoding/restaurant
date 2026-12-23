@@ -80,8 +80,9 @@ test.describe("Loyalty Earn Stamp via Real Paid Bill", () => {
     baseURL,
   }) => {
     const issues: ApiIssue[] = [];
-    const phone = "+91 98765 43210";
-    const email = "earn-stamp@demo-bistro.test";
+    const phoneSuffix = String(Math.floor(100000000 + Math.random() * 899999999));
+    const phone = `+91 9${phoneSuffix.slice(0, 4)} ${phoneSuffix.slice(4)}`;
+    const email = `earn-stamp-${phoneSuffix}@demo-bistro.test`;
 
     const diner = await createRoleContext(browser, "diner", baseURL);
     const waiter = await createRoleContext(browser, "waiter", baseURL);

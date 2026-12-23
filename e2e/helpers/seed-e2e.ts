@@ -68,9 +68,13 @@ export async function createE2eAdminClient(): Promise<pg.Client> {
 export async function resetAndSeedE2eDatabase(): Promise<void> {
   // Fresh random actor/session IDs per spec run prevent in-memory per-actor rate limits
   // (e.g. MAX_WS_TICKETS_PER_ACTOR_PER_MIN) from carrying over across sequential specs.
+  const runTag = crypto.randomBytes(4).toString("hex");
   E2E_FIXTURE.staff.admin.id = crypto.randomUUID();
   E2E_FIXTURE.staff.waiter.id = crypto.randomUUID();
   E2E_FIXTURE.staff.kitchen.id = crypto.randomUUID();
+  E2E_FIXTURE.staff.admin.email = `admin-${runTag}@demo-bistro.test`;
+  E2E_FIXTURE.staff.waiter.email = `waiter-${runTag}@demo-bistro.test`;
+  E2E_FIXTURE.staff.kitchen.email = `kitchen-${runTag}@demo-bistro.test`;
   E2E_FIXTURE.tables.t1.sessionId = crypto.randomUUID();
   E2E_FIXTURE.tables.t2.sessionId = crypto.randomUUID();
 
