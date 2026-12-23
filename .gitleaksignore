@@ -1,0 +1,2 @@
+# false positive: E2E idempotency key string, not a secret
+5b042d7c37180c5dc7818086407c08f5fe3ce7b7:e2e/smoke-validation.spec.ts:generic-api-key:485
