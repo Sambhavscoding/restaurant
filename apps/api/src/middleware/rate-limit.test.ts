@@ -80,9 +80,9 @@ test("SEC-05 shared-IP limits: loyalty phone cap is 5/15m across distinct IPs an
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
   try {
-    // 1. Loyalty OTP phone cap: 6th request for same phone across distinct X-Forwarded-For IPs -> 429
+    // 1. Loyalty OTP request phone cap: 6th request for same phone across distinct X-Forwarded-For IPs -> 429
     for (let i = 1; i <= 5; i += 1) {
-      const res = await fetch(`${baseUrl}${API_PATHS.LOYALTY_OTP_VERIFY}`, {
+      const res = await fetch(`${baseUrl}${API_PATHS.LOYALTY_OTP_REQUEST}`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -92,13 +92,14 @@ test("SEC-05 shared-IP limits: loyalty phone cap is 5/15m across distinct IPs an
         body: JSON.stringify({
           restaurantSlug: "demo",
           phone: "9876543210",
-          code: "000000",
+          email: `diner${i}@example.com`,
+          purpose: "access",
         }),
       });
       assert.notEqual(res.status, 429, `loyalty phone request ${i} should not be rate-limited`);
     }
 
-    const sixthPhone = await fetch(`${baseUrl}${API_PATHS.LOYALTY_OTP_VERIFY}`, {
+    const sixthPhone = await fetch(`${baseUrl}${API_PATHS.LOYALTY_OTP_REQUEST}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -108,7 +109,8 @@ test("SEC-05 shared-IP limits: loyalty phone cap is 5/15m across distinct IPs an
       body: JSON.stringify({
         restaurantSlug: "demo",
         phone: "+91 98765-43210",
-        code: "000000",
+        email: "diner6@example.com",
+        purpose: "access",
       }),
     });
     assert.equal(sixthPhone.status, 429);
@@ -218,6 +220,179 @@ test("SEC-05 validated session bucket: 3001 requests with fake 20-char cookie hi
     });
     assert.equal(validAfter.status, 200);
     assert.equal(validAfter.headers.get("ratelimit-limit"), "600");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("loyalty OTP phone limiters are split: 1 request + 5 wrong verifies hit challenge lockout without 429, 6th request gets 429, 11th verify gets 429", async () => {
+  const { hmacOtp } = await import("../auth/otp-crypto.js");
+  const config = loadApiConfig({
+    NODE_ENV: "test",
+    PROTOTYPE_DATA_MODE: "dummy",
+    PAYMENT_MODE: "test_only",
+  });
+
+  const restId = "22222222-2222-4222-8222-222222222222";
+  const dinerId = "33333333-3333-4333-8333-333333333333";
+  const challengeId = "44444444-4444-4444-8444-444444444444";
+  let wrongAttempts = 0;
+  let invalidated = false;
+  const otpSecret = config.otpHmacSecret ?? "test-only-hmac-secret-do-not-use-in-prod";
+  const realCodeHmac = hmacOtp("654321", dinerId, otpSecret);
+
+  const mockClient = {
+    query: async (sql: string) => {
+      if (sql.includes("FROM primary_diners WHERE phone_hash")) {
+        return { rows: [{ id: dinerId }] };
+      }
+      if (sql.includes("FROM otp_challenges") && sql.includes("FOR UPDATE")) {
+        if (invalidated) return { rows: [] };
+        return {
+          rows: [
+            {
+              id: challengeId,
+              email_normalized: "diner@example.com",
+              code_hmac: realCodeHmac,
+              wrong_attempts: wrongAttempts,
+              expires_at: new Date(Date.now() + 10 * 60_000),
+              bill_id: null,
+            },
+          ],
+        };
+      }
+      if (sql.includes("UPDATE otp_challenges") && sql.includes("wrong_attempts")) {
+        wrongAttempts += 1;
+        if (wrongAttempts >= 5) {
+          invalidated = true;
+        }
+        return { rows: [] };
+      }
+      return { rows: [] };
+    },
+    release: () => {},
+  };
+
+  const mockPool = {
+    connect: async () => mockClient,
+    query: async (sql: string) => {
+      if (sql.includes("lookup_restaurant_by_slug")) {
+        return { rows: [{ restaurant_id: restId, restaurant_name: "Demo" }] };
+      }
+      return { rows: [] };
+    },
+  };
+
+  const app = createApp(config, { pool: mockPool as never });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    // (a) 1 request followed by 5 wrong verifies on same phone -> NOT 429, challenge locks at 5
+    const req1 = await fetch(`${baseUrl}${API_PATHS.LOYALTY_OTP_REQUEST}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "fetch",
+        "X-Forwarded-For": "203.0.113.50",
+      },
+      body: JSON.stringify({
+        restaurantSlug: "demo",
+        phone: "9876543210",
+        email: "diner@example.com",
+        purpose: "access",
+      }),
+    });
+    assert.equal(req1.status, 200);
+
+    for (let i = 1; i <= 5; i += 1) {
+      const verifyRes = await fetch(`${baseUrl}${API_PATHS.LOYALTY_OTP_VERIFY}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+          "X-Forwarded-For": "203.0.113.50",
+        },
+        body: JSON.stringify({
+          restaurantSlug: "demo",
+          phone: "9876543210",
+          code: "000000",
+          purpose: "access",
+        }),
+      });
+      assert.equal(verifyRes.status, 401, `wrong verify #${i} must be 401 (not 429)`);
+    }
+    assert.equal(wrongAttempts, 5);
+    assert.equal(invalidated, true);
+
+    // (b) 6th OTP request for same phone within window -> 429
+    for (let i = 2; i <= 5; i += 1) {
+      const r = await fetch(`${baseUrl}${API_PATHS.LOYALTY_OTP_REQUEST}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+          "X-Forwarded-For": `203.0.113.${50 + i}`,
+        },
+        body: JSON.stringify({
+          restaurantSlug: "demo",
+          phone: "9876543210",
+          email: "diner@example.com",
+          purpose: "access",
+        }),
+      });
+      assert.notEqual(r.status, 429, `loyalty request #${i} should not hit 429`);
+    }
+    const sixthReq = await fetch(`${baseUrl}${API_PATHS.LOYALTY_OTP_REQUEST}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "fetch",
+        "X-Forwarded-For": "203.0.113.90",
+      },
+      body: JSON.stringify({
+        restaurantSlug: "demo",
+        phone: "+91 98765-43210",
+        email: "diner@example.com",
+        purpose: "access",
+      }),
+    });
+    assert.equal(sixthReq.status, 429);
+
+    // (c) Verify bucket allows 10 total; 11th verify gets 429
+    for (let i = 6; i <= 10; i += 1) {
+      const v = await fetch(`${baseUrl}${API_PATHS.LOYALTY_OTP_VERIFY}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+          "X-Forwarded-For": `203.0.113.${100 + i}`,
+        },
+        body: JSON.stringify({
+          restaurantSlug: "demo",
+          phone: "9876543210",
+          code: "000000",
+          purpose: "access",
+        }),
+      });
+      assert.notEqual(v.status, 429, `loyalty verify #${i} should not hit 429`);
+    }
+    const eleventhVerify = await fetch(`${baseUrl}${API_PATHS.LOYALTY_OTP_VERIFY}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "fetch",
+        "X-Forwarded-For": "203.0.113.199",
+      },
+      body: JSON.stringify({
+        restaurantSlug: "demo",
+        phone: "+91 98765-43210",
+        code: "000000",
+        purpose: "access",
+      }),
+    });
+    assert.equal(eleventhVerify.status, 429);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

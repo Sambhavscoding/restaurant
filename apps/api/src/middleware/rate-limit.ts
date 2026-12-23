@@ -130,7 +130,8 @@ export interface ApiRateLimiters {
   staffRequestOtpEmail: RequestHandler;
   staffVerifyOtpIp: RequestHandler;
   loyaltyOtpIp: RequestHandler;
-  loyaltyOtpPhone: RequestHandler;
+  loyaltyOtpRequestPhone: RequestHandler;
+  loyaltyOtpVerifyPhone: RequestHandler;
   guestJoinIp: RequestHandler;
   paymentsWebhookIp: RequestHandler;
   menuImportUploadIp: RequestHandler;
@@ -291,10 +292,22 @@ export function createApiRateLimiters(options: RateLimitSetOptions): ApiRateLimi
       keyGenerator: ipKey,
       onRateLimited: cb,
     }),
-    loyaltyOtpPhone: makeLimiter({
+    loyaltyOtpRequestPhone: makeLimiter({
       windowMs: FIFTEEN_MIN_MS,
       limit: 5,
-      routeLabel: "loyalty_otp_phone",
+      routeLabel: "loyalty_otp_request_phone",
+      keyGenerator: (req) => {
+        const phone = normalizePhoneKey(req.body?.phone);
+        return phone
+          ? `phone:${hashRateLimitKey(phone, secret)}`
+          : `ip:${ipKey(req)}`;
+      },
+      onRateLimited: cb,
+    }),
+    loyaltyOtpVerifyPhone: makeLimiter({
+      windowMs: FIFTEEN_MIN_MS,
+      limit: 10,
+      routeLabel: "loyalty_otp_verify_phone",
       keyGenerator: (req) => {
         const phone = normalizePhoneKey(req.body?.phone);
         return phone

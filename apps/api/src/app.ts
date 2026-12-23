@@ -197,12 +197,12 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
   app.post(
     API_PATHS.LOYALTY_OTP_REQUEST,
     rateLimiters.loyaltyOtpIp,
-    rateLimiters.loyaltyOtpPhone
+    rateLimiters.loyaltyOtpRequestPhone
   );
   app.post(
     API_PATHS.LOYALTY_OTP_VERIFY,
     rateLimiters.loyaltyOtpIp,
-    rateLimiters.loyaltyOtpPhone
+    rateLimiters.loyaltyOtpVerifyPhone
   );
   app.get(API_PATHS.GUEST_JOIN_INFO, rateLimiters.guestJoinIp);
   app.post(API_PATHS.GUEST_JOIN, rateLimiters.guestJoinIp);
