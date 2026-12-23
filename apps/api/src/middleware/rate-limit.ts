@@ -260,7 +260,7 @@ export function createApiRateLimiters(options: RateLimitSetOptions): ApiRateLimi
     }),
     staffRequestOtpIp: makeLimiter({
       windowMs: FIFTEEN_MIN_MS,
-      limit: 5,
+      limit: 30,
       routeLabel: "staff_request_otp_ip",
       keyGenerator: ipKey,
       onRateLimited: cb,

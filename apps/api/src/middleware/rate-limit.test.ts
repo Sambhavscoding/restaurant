@@ -6,7 +6,7 @@ import { createApp } from "../app.js";
 import { loadApiConfig } from "../config/env.js";
 import { STAFF_SESSION_COOKIE_NAME } from "./staff-auth.middleware.js";
 
-test("SEC-05: 6th request to staff request-otp within window returns 429 with Retry-After and generic JSON shape", async () => {
+test("SEC-05: 31st request to staff request-otp from one IP returns 429; 6 distinct emails from one IP all succeed", async () => {
   const config = loadApiConfig({
     NODE_ENV: "test",
     PROTOTYPE_DATA_MODE: "dummy",
@@ -26,8 +26,21 @@ test("SEC-05: 6th request to staff request-otp within window returns 429 with Re
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
   try {
-    // Use distinct emails so we specifically exercise the 5/15m per-IP cap
-    for (let i = 1; i <= 5; i += 1) {
+    // 6 distinct staff emails from the same IP can each request a code
+    for (let i = 1; i <= 6; i += 1) {
+      const res = await fetch(`${baseUrl}${API_PATHS.STAFF_AUTH_REQUEST_OTP}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        body: JSON.stringify({ email: `staff${i}@example.com` }),
+      });
+      assert.equal(res.status, 200, `staff email ${i} should succeed`);
+    }
+
+    // Remaining requests up to 30 distinct emails from the same IP succeed
+    for (let i = 7; i <= 30; i += 1) {
       const res = await fetch(`${baseUrl}${API_PATHS.STAFF_AUTH_REQUEST_OTP}`, {
         method: "POST",
         headers: {
@@ -39,19 +52,20 @@ test("SEC-05: 6th request to staff request-otp within window returns 429 with Re
       assert.equal(res.status, 200, `request ${i} should succeed`);
     }
 
-    const sixth = await fetch(`${baseUrl}${API_PATHS.STAFF_AUTH_REQUEST_OTP}`, {
+    // 31st request from the same IP returns 429 with Retry-After and generic JSON shape
+    const thirtyFirst = await fetch(`${baseUrl}${API_PATHS.STAFF_AUTH_REQUEST_OTP}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "X-Requested-With": "fetch",
       },
-      body: JSON.stringify({ email: "staff6@example.com" }),
+      body: JSON.stringify({ email: "staff31@example.com" }),
     });
-    assert.equal(sixth.status, 429);
-    const retryAfter = sixth.headers.get("retry-after");
+    assert.equal(thirtyFirst.status, 429);
+    const retryAfter = thirtyFirst.headers.get("retry-after");
     assert.ok(retryAfter && Number(retryAfter) > 0, "Retry-After header must be present");
 
-    const body = (await sixth.json()) as { error?: { code?: string; message?: string } };
+    const body = (await thirtyFirst.json()) as { error?: { code?: string; message?: string } };
     assert.equal(body.error?.code, "RATE_LIMITED");
     assert.equal(typeof body.error?.message, "string");
     assert.ok((body.error?.message ?? "").length > 0);
