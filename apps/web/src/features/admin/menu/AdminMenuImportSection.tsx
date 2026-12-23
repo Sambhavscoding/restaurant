@@ -187,8 +187,9 @@ export function AdminMenuImportSection({
 
       const missingPrice = row.priceInput.trim() === "";
       const priceNum = Number(row.priceInput);
-      if (missingPrice || !Number.isFinite(priceNum) || priceNum < 0) {
-        errors.push("Valid price (>= 0) required");
+      const invalidPrice = missingPrice || !Number.isFinite(priceNum) || priceNum <= 0;
+      if (invalidPrice) {
+        errors.push("Price must be greater than 0");
       }
 
       if (row.prepInput.trim() !== "") {
@@ -272,6 +273,7 @@ export function AdminMenuImportSection({
       return {
         errors,
         missingPrice,
+        invalidPrice,
         missingDietaryTag,
         nonVegNameConflict,
         isDuplicate,
@@ -740,16 +742,25 @@ export function AdminMenuImportSection({
                       <td style={{ padding: "0.4rem", minWidth: "95px" }}>
                         <input
                           type="number"
-                          min="0"
+                          min="0.01"
                           step="0.01"
                           value={row.priceInput}
                           onChange={(e) => updateRow(row.draftId, { priceInput: e.target.value })}
                           placeholder="Price INR"
+                          aria-label={`Price for ${row.nameEn || row.draftId}`}
                           style={{
                             width: "90px",
-                            border: info.missingPrice ? "2px solid #dc2626" : undefined,
+                            border: info.invalidPrice ? "2px solid #dc2626" : undefined,
                           }}
                         />
+                        {info.invalidPrice && (
+                          <div
+                            data-testid={`price-error-${row.draftId}`}
+                            style={{ color: "#b91c1c", fontSize: "0.75rem", marginTop: "0.2rem" }}
+                          >
+                            Price must be greater than 0
+                          </div>
+                        )}
                         <div style={{ marginTop: "0.25rem" }}>
                           <input
                             type="number"
