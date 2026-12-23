@@ -106,8 +106,66 @@ function extractPagesUsed(rawStatus: Record<string, unknown>, fallbackPages: num
   return fallbackPages;
 }
 
-function extractMarkdownFromZip(zipBytes: Uint8Array): string {
-  const files = unzipSync(zipBytes);
+const MAX_ZIP_ENTRIES = 50;
+const MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES = 10 * 1024 * 1024; // 10 MiB
+const ALLOWED_ZIP_ENTRY_RE = /\.(md|txt|html?)$/i;
+
+export function extractMarkdownFromZip(zipBytes: Uint8Array): string {
+  let seenEntries = 0;
+  let declaredTotalBytes = 0;
+  let rejectedReason: string | null = null;
+
+  const files = unzipSync(zipBytes, {
+    filter(file) {
+      if (rejectedReason) return false;
+      seenEntries += 1;
+      if (seenEntries > MAX_ZIP_ENTRIES) {
+        rejectedReason = `Archive contains more than ${MAX_ZIP_ENTRIES} entries.`;
+        return false;
+      }
+      const name = file.name;
+      const segments = name.split("/");
+      if (
+        name.startsWith("/") ||
+        name.includes("\\") ||
+        name.includes("\0") ||
+        segments.some((seg) => seg === "..")
+      ) {
+        rejectedReason = "Archive entry contains disallowed path characters.";
+        return false;
+      }
+      if (!ALLOWED_ZIP_ENTRY_RE.test(name)) {
+        return false;
+      }
+      const originalSize = typeof file.originalSize === "number" ? file.originalSize : 0;
+      if (originalSize < 0) {
+        rejectedReason = "Archive entry has invalid declared size.";
+        return false;
+      }
+      declaredTotalBytes += originalSize;
+      if (declaredTotalBytes > MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES) {
+        rejectedReason = "Archive uncompressed size exceeds 10 MiB limit.";
+        return false;
+      }
+      return true;
+    },
+  });
+
+  if (rejectedReason) {
+    throw new SarvamDocAiError("MALFORMED_RESPONSE", rejectedReason);
+  }
+
+  let actualTotalBytes = 0;
+  for (const content of Object.values(files)) {
+    actualTotalBytes += content.byteLength;
+    if (actualTotalBytes > MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES) {
+      throw new SarvamDocAiError(
+        "MALFORMED_RESPONSE",
+        "Archive uncompressed size exceeds 10 MiB limit."
+      );
+    }
+  }
+
   const mdEntries = Object.entries(files)
     .filter(([name]) => name.toLowerCase().endsWith(".md"))
     .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }));

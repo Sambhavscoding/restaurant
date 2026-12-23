@@ -8,6 +8,13 @@ import {
   type UpdateOrderItemRequest,
 } from "@restaurant/shared";
 import { requireGuestAuth } from "../../middleware/guest-auth.middleware.js";
+import { validateBody, validateParams } from "../../middleware/validate.js";
+import {
+  orderAddItemSchema,
+  orderIdParamsSchema,
+  orderItemParamsSchema,
+  orderUpdateItemSchema,
+} from "../../security/validation-schemas.js";
 import { requireRole, requireStaffAuth } from "../../middleware/staff-auth.middleware.js";
 import { MenuServiceError } from "../menu/menu.service.js";
 import { OrderServiceError, OrdersService } from "./orders.service.js";
@@ -150,6 +157,8 @@ export function createOrdersRouter(
     `${API_PATHS.ORDERS_GUEST}/:orderId/items`,
     staffAuth,
     waiterOrAdmin,
+    validateParams(orderIdParamsSchema),
+    validateBody(orderAddItemSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<AddOrderItemRequest>;
@@ -175,6 +184,8 @@ export function createOrdersRouter(
     `${API_PATHS.ORDERS_GUEST}/:orderId/items/:orderItemId`,
     staffAuth,
     waiterOrAdmin,
+    validateParams(orderItemParamsSchema),
+    validateBody(orderUpdateItemSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<UpdateOrderItemRequest>;

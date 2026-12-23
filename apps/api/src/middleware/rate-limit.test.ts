@@ -114,16 +114,110 @@ test("SEC-05 shared-IP limits: loyalty phone cap is 5/15m across distinct IPs an
     assert.equal(sixthPhone.status, 429);
     assert.ok(sixthPhone.headers.get("retry-after"));
 
-    // 2. Request carrying valid-looking session cookie uses per-session bucket (limit 600), not global IP bucket (limit 3000)
+    // 2. Request carrying an unvalidated/fake 20-char session cookie stays in global IP bucket (3000)
     const anonRes = await fetch(`${baseUrl}/api/prototype/status`);
     assert.equal(anonRes.headers.get("ratelimit-limit"), "3000");
 
-    const sessRes = await fetch(`${baseUrl}/api/prototype/status`, {
+    const fakeCookieRes = await fetch(`${baseUrl}/api/prototype/status`, {
       headers: {
-        Cookie: `${STAFF_SESSION_COOKIE_NAME}=valid-looking-session-token-123456`,
+        Cookie: `${STAFF_SESSION_COOKIE_NAME}=fake-cookie-token-12`,
       },
     });
-    assert.equal(sessRes.headers.get("ratelimit-limit"), "600");
+    assert.equal(fakeCookieRes.headers.get("ratelimit-limit"), "3000");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("SEC-05 validated session bucket: 3001 requests with fake 20-char cookie hit 429 while valid session keeps its own 600 bucket", async () => {
+  const config = loadApiConfig({
+    NODE_ENV: "test",
+    PROTOTYPE_DATA_MODE: "dummy",
+    PAYMENT_MODE: "test_only",
+  });
+  const validStaffToken = "valid-staff-session-token-123456";
+  const fakeCookie = "fake-cookie-12345678"; // 20 chars
+  assert.equal(fakeCookie.length, 20);
+
+  const validHash = (await import("../auth/otp-crypto.js")).hashToken(validStaffToken);
+  const mockPool = {
+    connect: async () => ({
+      query: async () => ({ rows: [] }),
+      release: () => {},
+    }),
+    query: async (sql: string, params?: unknown[]) => {
+      if (
+        sql.includes("lookup_staff_session_by_token_hash") &&
+        params?.[0] === validHash
+      ) {
+        return {
+          rows: [
+            {
+              session_id: "11111111-1111-4111-8111-111111111111",
+              restaurant_id: "22222222-2222-4222-8222-222222222222",
+              staff_id: "33333333-3333-4333-8333-333333333333",
+              email: "admin@example.com",
+              display_name: "Admin",
+              role: "admin",
+              is_active: true,
+              expires_at: new Date(Date.now() + 60 * 60 * 1000),
+              revoked_at: null,
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    },
+  };
+
+  const app = createApp(config, { pool: mockPool as never });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    // 1. Valid session gets its own per-session bucket (limit 600)
+    const validFirst = await fetch(`${baseUrl}/api/prototype/status`, {
+      headers: {
+        Cookie: `${STAFF_SESSION_COOKIE_NAME}=${validStaffToken}`,
+        "X-Forwarded-For": "198.51.100.77",
+      },
+    });
+    assert.equal(validFirst.status, 200);
+    assert.equal(validFirst.headers.get("ratelimit-limit"), "600");
+
+    // 2. 3000 anonymous requests with a fake 20-char cookie from same IP stay in per-IP bucket
+    const headers = {
+      Cookie: `${STAFF_SESSION_COOKIE_NAME}=${fakeCookie}`,
+      "X-Forwarded-For": "198.51.100.77",
+    };
+    const batchSize = 100;
+    for (let sent = 0; sent < 3000; sent += batchSize) {
+      const results = await Promise.all(
+        Array.from({ length: batchSize }, () =>
+          fetch(`${baseUrl}/api/prototype/status`, { headers })
+        )
+      );
+      for (const res of results) {
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get("ratelimit-limit"), "3000");
+      }
+    }
+
+    // 3. The 3001st fake-cookie request gets 429
+    const overflow = await fetch(`${baseUrl}/api/prototype/status`, { headers });
+    assert.equal(overflow.status, 429);
+    assert.ok(overflow.headers.get("retry-after"));
+
+    // 4. The validated session on the SAME IP is unaffected by the exhausted IP bucket
+    const validAfter = await fetch(`${baseUrl}/api/prototype/status`, {
+      headers: {
+        Cookie: `${STAFF_SESSION_COOKIE_NAME}=${validStaffToken}`,
+        "X-Forwarded-For": "198.51.100.77",
+      },
+    });
+    assert.equal(validAfter.status, 200);
+    assert.equal(validAfter.headers.get("ratelimit-limit"), "600");
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

@@ -387,3 +387,45 @@ test("E2eMemoryEmailSender refuses production, non-local DB, or non-test flags a
     console.error = originalError;
   }
 });
+
+test("SEC-08: StaffAuthService.verifyOtp rejects ambiguous email matching multiple restaurants", async () => {
+  const pool = {
+    connect: async () => {
+      throw new Error("should not open transaction for ambiguous email");
+    },
+    query: async (sql: string) => {
+      if (sql.includes("lookup_active_staff_for_login")) {
+        return {
+          rows: [
+            {
+              staff_id: "s1",
+              restaurant_id: "r1",
+              email: "multi@example.com",
+              display_name: "One",
+              role: "admin",
+              is_active: true,
+            },
+            {
+              staff_id: "s2",
+              restaurant_id: "r2",
+              email: "multi@example.com",
+              display_name: "Two",
+              role: "admin",
+              is_active: true,
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    },
+  };
+  const emailSender = { sendStaffOtpEmail: async () => {} };
+  const service = new StaffAuthService(pool as never, emailSender, "test-secret");
+  await assert.rejects(
+    () => service.verifyOtp({ email: "multi@example.com", code: "123456" }),
+    (err: unknown) =>
+      err instanceof AuthServiceError &&
+      err.statusCode === 400 &&
+      err.code === "RESTAURANT_SLUG_REQUIRED"
+  );
+});

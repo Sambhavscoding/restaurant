@@ -1,0 +1,214 @@
+import { z } from "zod";
+
+const uuidSchema = z.string().uuid();
+const nonEmptyShortString = (max: number) => z.string().trim().min(1).max(max);
+const optionalTrimmedString = (max: number) => z.string().max(max).optional();
+const nullableOptionalString = (max: number) => z.string().max(max).nullable().optional();
+
+// --- Staff Auth ---
+export const staffRequestOtpSchema = z.object({
+  email: nonEmptyShortString(254),
+  restaurantSlug: z.string().trim().min(1).max(100).optional(),
+});
+
+export const staffVerifyOtpSchema = z.object({
+  email: nonEmptyShortString(254),
+  code: z.string().trim().min(1).max(12),
+  restaurantSlug: z.string().trim().min(1).max(100).optional(),
+});
+
+// --- Loyalty ---
+export const loyaltyOfferResponseSchema = z.object({
+  billId: uuidSchema,
+  outcome: z.enum(["accepted", "declined"]),
+});
+
+export const loyaltyOtpRequestSchema = z.object({
+  restaurantSlug: nonEmptyShortString(100),
+  phone: nonEmptyShortString(32),
+  email: nonEmptyShortString(254),
+  purpose: z.enum(["enroll", "access"]).default("access"),
+  billId: uuidSchema.optional(),
+});
+
+export const loyaltyOtpVerifySchema = z.object({
+  restaurantSlug: nonEmptyShortString(100),
+  phone: nonEmptyShortString(32),
+  code: z.string().trim().min(1).max(12),
+  purpose: z.enum(["enroll", "access"]).default("access"),
+  marketingConsent: z.boolean().optional(),
+});
+
+export const loyaltyRedeemSchema = z.object({
+  billId: uuidSchema,
+  rewardTier: z.enum(["5_stamp", "10_stamp"]),
+  idempotencyKey: nonEmptyShortString(128),
+});
+
+export const loyaltyRatingsSchema = z.object({
+  billId: uuidSchema,
+  score: z.number().finite().int().min(1).max(5),
+  privateFeedback: optionalTrimmedString(1000),
+});
+
+// --- Payments ---
+export const billIdParamsSchema = z.object({
+  billId: uuidSchema,
+});
+
+export const paymentCashIntentSchema = z.object({
+  idempotencyKey: nonEmptyShortString(128),
+});
+
+export const paymentOnlineSchema = z.object({
+  billId: uuidSchema.optional(),
+  method: z.enum(["upi", "card"]),
+  amountPaise: z.number().finite().int().positive().max(100_000_000),
+  idempotencyKey: nonEmptyShortString(128),
+});
+
+export const paymentVerifyCashSchema = z.object({
+  idempotencyKey: nonEmptyShortString(128),
+});
+
+export const paymentWebhookBodySchema = z.object({
+  eventId: z.string().trim().min(1).max(128).optional(),
+  providerPaymentId: z.string().trim().min(1).max(128).optional(),
+  billId: uuidSchema.optional(),
+  amountPaise: z.number().finite().int().positive().max(100_000_000).optional(),
+  status: z.enum(["succeeded", "failed", "expired"]).optional(),
+  failureReason: z.string().max(500).optional(),
+  event: z.string().max(128).optional(),
+  account_id: z.string().max(128).optional(),
+  payload: z.record(z.string(), z.unknown()).optional(),
+});
+
+// --- Guest Join ---
+export const guestJoinInfoQuerySchema = z.object({
+  table: nonEmptyShortString(256),
+});
+
+export const guestJoinSchema = z.object({
+  qrToken: nonEmptyShortString(256),
+  code: z.string().trim().min(1).max(12),
+  phone: nonEmptyShortString(32),
+});
+
+// --- Cart ---
+export const cartItemIdParamsSchema = z.object({
+  cartItemId: uuidSchema,
+});
+
+export const tableCartItemParamsSchema = z.object({
+  tableId: uuidSchema,
+  cartItemId: uuidSchema,
+});
+
+export const cartAddItemSchema = z.object({
+  menuItemId: uuidSchema,
+  quantity: z.number().finite().int().min(1).max(50),
+  notes: optionalTrimmedString(500),
+  expectedVersion: z.number().finite().int().min(0),
+});
+
+export const cartUpdateItemSchema = z.object({
+  quantity: z.number().finite().int().min(1).max(50),
+  notes: optionalTrimmedString(500),
+  expectedVersion: z.number().finite().int().min(0),
+});
+
+export const cartRemoveItemBodySchema = z.object({
+  expectedVersion: z.number().finite().int().min(0).optional(),
+});
+
+export const cartRemoveItemQuerySchema = z.object({
+  expectedVersion: z.string().regex(/^\d+$/).max(12).optional(),
+});
+
+const cartProposalOperationSchema = z.object({
+  op: z.enum(["add", "update", "remove"]),
+  menuItemId: uuidSchema,
+  cartItemId: uuidSchema.optional(),
+  quantity: z.number().finite().int().min(1).max(50).optional(),
+  notes: optionalTrimmedString(500),
+});
+
+export const cartCreateProposalSchema = z.object({
+  baseCartVersion: z.number().finite().int().min(0),
+  operations: z.array(cartProposalOperationSchema).min(1).max(50),
+});
+
+export const cartApplyProposalSchema = z.object({
+  proposalId: uuidSchema,
+  expectedVersion: z.number().finite().int().min(0),
+});
+
+export const cartSubmitSchema = z.object({
+  expectedVersion: z.number().finite().int().min(0),
+  idempotencyKey: nonEmptyShortString(128),
+  allergyText: optionalTrimmedString(500),
+});
+
+// --- AI Chat ---
+const aiChatHistoryTurnSchema = z.object({
+  role: z.enum(["user", "assistant"]),
+  content: z.string().max(4000),
+});
+
+export const aiChatSchema = z.object({
+  message: nonEmptyShortString(2000),
+  language: z.enum(["en", "hi", "bn", "hinglish"]).default("en"),
+  baseCartVersion: z.number().finite().int().min(0),
+  history: z.array(aiChatHistoryTurnSchema).max(30).optional(),
+});
+
+// --- Menu Import ---
+export const menuImportJobIdParamsSchema = z.object({
+  jobId: uuidSchema,
+});
+
+const publishMenuImportItemSchema = z.object({
+  draftId: nonEmptyShortString(128),
+  categoryName: nonEmptyShortString(120),
+  nameEn: nonEmptyShortString(200),
+  nameHi: nullableOptionalString(200),
+  nameBn: nullableOptionalString(200),
+  priceRupees: z.number().finite().positive().max(1_000_000),
+  prepMinutes: z.number().finite().int().min(0).max(600).nullable().optional(),
+  dietaryTag: z.enum(["veg", "non_veg", "jain"]),
+  descriptionEn: nullableOptionalString(1000),
+  descriptionHi: nullableOptionalString(1000),
+  descriptionBn: nullableOptionalString(1000),
+  descriptionIsAi: z.boolean().optional(),
+  allergenTags: z.array(z.string().max(64)).max(30).optional(),
+  searchAliases: z.array(z.string().max(100)).max(30).optional(),
+  dietaryConfirmed: z.boolean(),
+  allowNonVegNameOverride: z.boolean().optional(),
+  targetItemId: uuidSchema.optional(),
+});
+
+export const menuImportPublishSchema = z.object({
+  items: z.array(publishMenuImportItemSchema).min(1).max(300),
+  acceptPartialImport: z.boolean().optional(),
+});
+
+// --- Orders ---
+export const orderIdParamsSchema = z.object({
+  orderId: uuidSchema,
+});
+
+export const orderItemParamsSchema = z.object({
+  orderId: uuidSchema,
+  orderItemId: uuidSchema,
+});
+
+export const orderAddItemSchema = z.object({
+  menuItemId: uuidSchema,
+  quantity: z.number().finite().int().min(1).max(50),
+  notes: optionalTrimmedString(500),
+});
+
+export const orderUpdateItemSchema = z.object({
+  quantity: z.number().finite().int().min(1).max(50),
+  notes: optionalTrimmedString(500),
+});

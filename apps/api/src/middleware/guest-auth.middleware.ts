@@ -40,11 +40,18 @@ export function requireGuestAuth(pool: Pick<Pool, "query">) {
       }
 
       const tokenHash = hashOpaqueToken(token);
-      const lookup = await pool.query<GuestLookupRow>(
-        "SELECT * FROM app.lookup_guest_session_by_token_hash($1)",
-        [tokenHash]
-      );
-      const row = lookup.rows[0];
+      const cached =
+        req._guestLookupCache && req._guestLookupCache.tokenHash === tokenHash
+          ? req._guestLookupCache
+          : null;
+      const row = cached
+        ? cached.row
+        : (
+            await pool.query<GuestLookupRow>(
+              "SELECT * FROM app.lookup_guest_session_by_token_hash($1)",
+              [tokenHash]
+            )
+          ).rows[0];
       if (!row || row.session_status !== "active") {
         logSecurityEvent({
           event: "session_invalid_or_revoked",

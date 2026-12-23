@@ -1,7 +1,10 @@
 import crypto from "node:crypto";
 import type { NextFunction, Request, Response, RequestHandler } from "express";
+import type { Pool } from "pg";
 import { rateLimit } from "express-rate-limit";
-import type { ApiErrorResponse } from "@restaurant/shared";
+import type { ApiErrorResponse, StaffRole } from "@restaurant/shared";
+import { hashToken } from "../auth/otp-crypto.js";
+import { hashOpaqueToken } from "../modules/guest-sessions/guest-crypto.js";
 import { parseCookies, STAFF_SESSION_COOKIE_NAME } from "./staff-auth.middleware.js";
 import { GUEST_SESSION_COOKIE_NAME } from "./guest-auth.middleware.js";
 
@@ -9,17 +12,51 @@ const FIFTEEN_MIN_MS = 15 * 60 * 1000;
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const ONE_MIN_MS = 60 * 1000;
 
+export interface CachedStaffLookupRow {
+  session_id: string;
+  restaurant_id: string;
+  staff_id: string;
+  email: string;
+  display_name: string;
+  role: StaffRole;
+  is_active: boolean;
+  expires_at: Date;
+  revoked_at: Date | null;
+}
+
+export interface CachedGuestLookupRow {
+  restaurant_id: string;
+  table_session_id: string;
+  table_id: string;
+  table_number: string;
+  session_status: "active" | "closed";
+  primary_diner_id: string | null;
+  controller_revoked_at: Date | null;
+}
+
+declare global {
+  namespace Express {
+    interface Request {
+      validatedSessionRateLimitKey?: string;
+      _staffLookupCache?: { tokenHash: string; row: CachedStaffLookupRow | null };
+      _guestLookupCache?: { tokenHash: string; row: CachedGuestLookupRow | null };
+    }
+  }
+}
+
 export function hashRateLimitKey(value: string, secret: string): string {
   return crypto.createHmac("sha256", secret).update(value).digest("hex");
 }
 
-function getSessionCookieValue(req: Request): string | null {
-  const cookies = parseCookies(req.headers.cookie);
-  const staff = cookies[STAFF_SESSION_COOKIE_NAME];
-  if (staff && staff.length >= 16) return `staff:${staff}`;
-  const guest = cookies[GUEST_SESSION_COOKIE_NAME];
-  if (guest && guest.length >= 16) return `guest:${guest}`;
+function getValidatedSessionKey(req: Request): string | null {
+  if (req.validatedSessionRateLimitKey) return req.validatedSessionRateLimitKey;
+  if (req.staffSession) return `staff:${req.staffSession.sessionId}`;
+  if (req.guestSession) return `guest:${req.guestSession.tableSessionId}`;
   return null;
+}
+
+function isHealthPath(req: Request): boolean {
+  return req.path === "/health" || req.path === "/api/health";
 }
 
 function normalizePhoneKey(rawPhone: unknown): string {
@@ -51,6 +88,7 @@ function sendRateLimitError(
 
 export interface RateLimitSetOptions {
   hashSecret: string;
+  pool?: Pick<Pool, "query">;
   onRateLimited?: (req: Request, routeLabel: string) => void;
 }
 
@@ -85,6 +123,7 @@ function makeLimiter(opts: {
 }
 
 export interface ApiRateLimiters {
+  resolveSessionBucket: RequestHandler;
   global: RequestHandler;
   globalSession: RequestHandler;
   staffRequestOtpIp: RequestHandler;
@@ -103,9 +142,70 @@ export function createApiRateLimiters(options: RateLimitSetOptions): ApiRateLimi
   const ipKey = (req: Request) => req.ip || req.socket?.remoteAddress || "unknown";
   const secret = options.hashSecret;
   const cb = options.onRateLimited;
+  const pool = options.pool;
 
   let activeUploads = 0;
   const maxConcurrentUploads = 2;
+
+  const resolveSessionBucket: RequestHandler = async (
+    req: Request,
+    _res: Response,
+    next: NextFunction
+  ) => {
+    try {
+      if (!pool || isHealthPath(req)) {
+        next();
+        return;
+      }
+
+      const cookies = parseCookies(req.headers.cookie);
+      const staffToken = cookies[STAFF_SESSION_COOKIE_NAME];
+      if (staffToken && staffToken.length >= 16) {
+        const tokenHash = hashToken(staffToken);
+        const lookup = await pool.query<CachedStaffLookupRow>(
+          "SELECT * FROM app.lookup_staff_session_by_token_hash($1)",
+          [tokenHash]
+        );
+        const row = lookup.rows[0] ?? null;
+        req._staffLookupCache = { tokenHash, row };
+        if (
+          row &&
+          row.is_active &&
+          row.revoked_at === null &&
+          new Date(row.expires_at).getTime() > Date.now()
+        ) {
+          req.validatedSessionRateLimitKey = `staff:${row.session_id}`;
+          next();
+          return;
+        }
+      }
+
+      const guestToken = cookies[GUEST_SESSION_COOKIE_NAME];
+      if (guestToken && guestToken.length >= 16) {
+        const tokenHash = hashOpaqueToken(guestToken);
+        const lookup = await pool.query<CachedGuestLookupRow>(
+          "SELECT * FROM app.lookup_guest_session_by_token_hash($1)",
+          [tokenHash]
+        );
+        const row = lookup.rows[0] ?? null;
+        req._guestLookupCache = { tokenHash, row };
+        if (
+          row &&
+          row.session_status === "active" &&
+          row.controller_revoked_at === null
+        ) {
+          req.validatedSessionRateLimitKey = `guest:${row.table_session_id}`;
+          next();
+          return;
+        }
+      }
+
+      next();
+    } catch {
+      // On lookup failure, fall back safely to the global per-IP bucket.
+      next();
+    }
+  };
 
   const menuImportUploadConcurrency: RequestHandler = (
     req: Request,
@@ -135,15 +235,13 @@ export function createApiRateLimiters(options: RateLimitSetOptions): ApiRateLimi
   };
 
   return {
+    resolveSessionBucket,
     global: makeLimiter({
       windowMs: FIFTEEN_MIN_MS,
       limit: 3000,
       routeLabel: "global",
       keyGenerator: ipKey,
-      skip: (req) =>
-        req.path === "/health" ||
-        req.path === "/api/health" ||
-        getSessionCookieValue(req) !== null,
+      skip: (req) => isHealthPath(req) || getValidatedSessionKey(req) !== null,
       onRateLimited: cb,
     }),
     globalSession: makeLimiter({
@@ -151,15 +249,12 @@ export function createApiRateLimiters(options: RateLimitSetOptions): ApiRateLimi
       limit: 600,
       routeLabel: "global_session",
       keyGenerator: (req) => {
-        const cookieVal = getSessionCookieValue(req);
-        return cookieVal
-          ? `sess:${hashRateLimitKey(cookieVal, secret)}`
+        const sessionKey = getValidatedSessionKey(req);
+        return sessionKey
+          ? `sess:${hashRateLimitKey(sessionKey, secret)}`
           : `ip:${ipKey(req)}`;
       },
-      skip: (req) =>
-        req.path === "/health" ||
-        req.path === "/api/health" ||
-        getSessionCookieValue(req) === null,
+      skip: (req) => isHealthPath(req) || getValidatedSessionKey(req) === null,
       onRateLimited: cb,
     }),
     staffRequestOtpIp: makeLimiter({
