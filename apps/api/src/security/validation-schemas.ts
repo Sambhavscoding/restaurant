@@ -310,3 +310,8 @@ export const menuVerifyAllergensSchema = z.object({
 export const menuToggleAvailabilitySchema = z.object({
   isAvailable: z.boolean(),
 });
+
+// --- Kitchen ---
+export const ticketIdParamsSchema = z.object({
+  ticketId: uuidSchema,
+});
