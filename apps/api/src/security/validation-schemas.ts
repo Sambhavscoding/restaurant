@@ -245,3 +245,68 @@ export const setupUpdateTableSchema = z.object({
   tableNumber: nonEmptyShortString(32).optional(),
   assignedWaiterId: uuidSchema.nullable().optional(),
 });
+
+// --- Menu ---
+export const menuCategoryIdParamsSchema = z.object({
+  categoryId: uuidSchema,
+});
+
+export const menuItemIdParamsSchema = z.object({
+  itemId: uuidSchema,
+});
+
+export const menuCreateCategorySchema = z.object({
+  nameEn: nonEmptyShortString(120),
+  nameHi: nullableOptionalString(120),
+  nameBn: nullableOptionalString(120),
+  sortOrder: z.number().finite().int().min(0).max(10_000).optional(),
+});
+
+export const menuUpdateCategorySchema = z.object({
+  nameEn: nonEmptyShortString(120).optional(),
+  nameHi: nullableOptionalString(120),
+  nameBn: nullableOptionalString(120),
+  sortOrder: z.number().finite().int().min(0).max(10_000).optional(),
+  isActive: z.boolean().optional(),
+});
+
+export const menuCreateItemSchema = z.object({
+  categoryId: uuidSchema,
+  nameEn: nonEmptyShortString(200),
+  nameHi: nullableOptionalString(200),
+  nameBn: nullableOptionalString(200),
+  descriptionEn: nullableOptionalString(1000),
+  descriptionHi: nullableOptionalString(1000),
+  descriptionBn: nullableOptionalString(1000),
+  pricePaise: z.number().finite().int().positive().max(100_000_000),
+  prepMinutes: z.number().finite().int().min(0).max(600).nullable().optional(),
+  dietaryTag: z.enum(["veg", "non_veg", "jain"]).optional(),
+  allergenTags: z.array(z.string().max(64)).max(30).optional(),
+  searchAliases: z.array(z.string().max(100)).max(30).optional(),
+  isAvailable: z.boolean().optional(),
+});
+
+export const menuUpdateItemSchema = z.object({
+  categoryId: uuidSchema.optional(),
+  nameEn: nonEmptyShortString(200).optional(),
+  nameHi: nullableOptionalString(200),
+  nameBn: nullableOptionalString(200),
+  descriptionEn: nullableOptionalString(1000),
+  descriptionHi: nullableOptionalString(1000),
+  descriptionBn: nullableOptionalString(1000),
+  pricePaise: z.number().finite().int().positive().max(100_000_000).optional(),
+  prepMinutes: z.number().finite().int().min(0).max(600).nullable().optional(),
+  dietaryTag: z.enum(["veg", "non_veg", "jain"]).optional(),
+  allergenTags: z.array(z.string().max(64)).max(30).optional(),
+  searchAliases: z.array(z.string().max(100)).max(30).optional(),
+  isAvailable: z.boolean().optional(),
+});
+
+export const menuVerifyAllergensSchema = z.object({
+  allergenTags: z.array(z.string().max(64)).max(30),
+  verified: z.boolean(),
+});
+
+export const menuToggleAvailabilitySchema = z.object({
+  isAvailable: z.boolean(),
+});

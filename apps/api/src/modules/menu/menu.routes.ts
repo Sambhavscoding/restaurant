@@ -11,6 +11,17 @@ import {
   type VerifyAllergensRequest,
 } from "@restaurant/shared";
 import { requireRole, requireStaffAuth } from "../../middleware/staff-auth.middleware.js";
+import { validateBody, validateParams } from "../../middleware/validate.js";
+import {
+  menuCategoryIdParamsSchema,
+  menuCreateCategorySchema,
+  menuCreateItemSchema,
+  menuItemIdParamsSchema,
+  menuToggleAvailabilitySchema,
+  menuUpdateCategorySchema,
+  menuUpdateItemSchema,
+  menuVerifyAllergensSchema,
+} from "../../security/validation-schemas.js";
 import { MenuService, MenuServiceError } from "./menu.service.js";
 
 function handleMenuError(err: unknown, res: Response, next: NextFunction): void {
@@ -64,6 +75,7 @@ export function createMenuRouter(
     API_PATHS.ADMIN_MENU_CATEGORIES,
     auth,
     adminOnly,
+    validateBody(menuCreateCategorySchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<CreateMenuCategoryRequest>;
@@ -88,6 +100,8 @@ export function createMenuRouter(
     `${API_PATHS.ADMIN_MENU_CATEGORIES}/:categoryId`,
     auth,
     adminOnly,
+    validateParams(menuCategoryIdParamsSchema),
+    validateBody(menuUpdateCategorySchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<UpdateMenuCategoryRequest>;
@@ -122,6 +136,7 @@ export function createMenuRouter(
     API_PATHS.ADMIN_MENU_ITEMS,
     auth,
     adminOnly,
+    validateBody(menuCreateItemSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<CreateMenuItemRequest>;
@@ -155,6 +170,8 @@ export function createMenuRouter(
     `${API_PATHS.ADMIN_MENU_ITEMS}/:itemId`,
     auth,
     adminOnly,
+    validateParams(menuItemIdParamsSchema),
+    validateBody(menuUpdateItemSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<UpdateMenuItemRequest>;
@@ -190,6 +207,8 @@ export function createMenuRouter(
     `${API_PATHS.KITCHEN_MENU_ITEMS}/:itemId/allergens`,
     auth,
     kitchenOnly,
+    validateParams(menuItemIdParamsSchema),
+    validateBody(menuVerifyAllergensSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<VerifyAllergensRequest>;
@@ -214,6 +233,8 @@ export function createMenuRouter(
     `${API_PATHS.MENU_ITEMS_AVAILABILITY}/:itemId/availability`,
     auth,
     adminOrKitchen,
+    validateParams(menuItemIdParamsSchema),
+    validateBody(menuToggleAvailabilitySchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<ToggleAvailabilityRequest>;
