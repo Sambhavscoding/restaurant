@@ -83,7 +83,7 @@ test("SEC-14: runtime validation rejects wrong type, oversize, and missing field
   async function postJson(
     path: string,
     body: unknown,
-    opts: { cookie?: string; ip?: string; method?: "POST" | "PATCH" } = {}
+    opts: { cookie?: string; ip?: string; method?: "POST" | "PATCH" | "DELETE" } = {}
   ) {
     const res = await fetch(`${baseUrl}${path}`, {
       method: opts.method ?? "POST",
@@ -203,6 +203,18 @@ test("SEC-14: runtime validation rejects wrong type, oversize, and missing field
     assertValidationError(
       await postJson(`${API_PATHS.CART_ITEMS}/${VALID_UUID}`, { quantity: 100, expectedVersion: 0 }, { cookie: guestCookie, method: "PATCH" }),
       "cart update oversize quantity"
+    );
+    assertValidationError(
+      await postJson(`${API_PATHS.CART_ITEMS}/not-a-uuid`, {}, { cookie: guestCookie, method: "DELETE" }),
+      "cart delete invalid uuid"
+    );
+    assertValidationError(
+      await postJson(`${API_PATHS.CART_ITEMS}/${VALID_UUID}?expectedVersion=abc`, {}, { cookie: guestCookie, method: "DELETE" }),
+      "cart delete invalid query expectedVersion"
+    );
+    assertValidationError(
+      await postJson(`${API_PATHS.CART_ITEMS}/${VALID_UUID}`, { expectedVersion: -1 }, { cookie: guestCookie, method: "DELETE" }),
+      "cart delete invalid body expectedVersion"
     );
     assertValidationError(
       await postJson(API_PATHS.CART_PROPOSALS, { baseCartVersion: 0, operations: [] }, { cookie: guestCookie }),
