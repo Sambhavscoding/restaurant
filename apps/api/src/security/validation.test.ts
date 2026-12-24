@@ -217,6 +217,22 @@ test("SEC-14: runtime validation rejects wrong type, oversize, and missing field
       "cart delete invalid body expectedVersion"
     );
     assertValidationError(
+      await postJson(`${API_PATHS.WAITER_TABLES}/not-a-uuid/cart/items/${VALID_UUID}`, {}, { cookie: staffCookie, method: "DELETE" }),
+      "waiter cart delete invalid tableId"
+    );
+    assertValidationError(
+      await postJson(`${API_PATHS.WAITER_TABLES}/${TABLE_UUID}/cart/items/not-a-uuid`, {}, { cookie: staffCookie, method: "DELETE" }),
+      "waiter cart delete invalid cartItemId"
+    );
+    assertValidationError(
+      await postJson(`${API_PATHS.WAITER_TABLES}/${TABLE_UUID}/cart/items/${VALID_UUID}?expectedVersion=abc`, {}, { cookie: staffCookie, method: "DELETE" }),
+      "waiter cart delete invalid query expectedVersion"
+    );
+    assertValidationError(
+      await postJson(`${API_PATHS.WAITER_TABLES}/${TABLE_UUID}/cart/items/${VALID_UUID}`, { expectedVersion: -1 }, { cookie: staffCookie, method: "DELETE" }),
+      "waiter cart delete invalid body expectedVersion"
+    );
+    assertValidationError(
       await postJson(API_PATHS.CART_PROPOSALS, { baseCartVersion: 0, operations: [] }, { cookie: guestCookie }),
       "cart proposals empty array"
     );

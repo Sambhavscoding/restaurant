@@ -277,6 +277,9 @@ export function createCartsRouter(
     staffAuth,
     waiterOrAdmin,
     assignedOrAdmin,
+    validateParams(tableCartItemParamsSchema),
+    validateQuery(cartRemoveItemQuerySchema),
+    validateBody(cartRemoveItemBodySchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const sessionId = await resolveActiveSessionForTable(
