@@ -347,3 +347,25 @@ export const serviceRequestIdParamsSchema = z.object({
 export const serviceRequestCreateSchema = z.object({
   requestType: z.enum(["call_waiter", "water", "tissues", "cutlery", "cleaning"]),
 });
+
+// --- Recovery ---
+export const recoveryStartSchema = z.object({
+  notes: optionalTrimmedString(1000),
+});
+
+export const recoveryCheckOrderSchema = z.object({
+  recordedState: z.enum([
+    "needs_check",
+    "not_started",
+    "preparing",
+    "ready",
+    "served",
+    "unclear",
+  ]),
+  freshAllergyChecked: z.boolean(),
+});
+
+export const recoveryCheckTableSchema = z.object({
+  paymentsReconciled: z.boolean(),
+  codesReconciled: z.boolean(),
+});
