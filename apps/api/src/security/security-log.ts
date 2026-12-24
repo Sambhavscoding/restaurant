@@ -13,7 +13,8 @@ export type SecurityLogEvent =
   | "guest_table_locked"
   | "ws_auth_failed"
   | "ws_oversize_or_rate_closed"
-  | "upload_rejected";
+  | "upload_rejected"
+  | "billing_deadlock_retry";
 
 export type SecurityLogActorType = "staff" | "guest" | "system" | "anonymous" | "webhook";
 

@@ -7,9 +7,33 @@ import type {
   PaymentMethod,
 } from "@restaurant/shared";
 import { withTenantTransaction, type QueryableClient } from "../../db/tenant-context.js";
+import { logSecurityEvent } from "../../security/security-log.js";
 import { computeTaxPaise } from "../carts/carts.service.js";
 
 const GST_NOTICE = "dummy value, to be confirmed";
+const PG_DEADLOCK_CODE = "40P01";
+const BILLING_DEADLOCK_MAX_ATTEMPTS = 2;
+
+async function withDeadlockRetry<T>(route: string, fn: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; attempt <= BILLING_DEADLOCK_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      return await fn();
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === PG_DEADLOCK_CODE && attempt < BILLING_DEADLOCK_MAX_ATTEMPTS) {
+        logSecurityEvent({
+          event: "billing_deadlock_retry",
+          actorType: "system",
+          route,
+          outcome: `retry_attempt_${attempt + 1}`,
+        });
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error("Unreachable deadlock retry state.");
+}
 
 export class BillingServiceError extends Error {
   constructor(
@@ -151,7 +175,8 @@ export class BillingService {
   }
 
   async recalculateAndGetBill(restaurantId: string, tableSessionId: string): Promise<BillDto> {
-    return withTenantTransaction(this.pool, restaurantId, async (client) => {
+    return withDeadlockRetry("billing.recalculateAndGetBill", () =>
+      withTenantTransaction(this.pool, restaurantId, async (client) => {
       const sessRes = await client.query<{
         id: string;
         table_id: string;
@@ -221,7 +246,8 @@ export class BillingService {
       billRow.table_id = sess.table_id;
       billRow.table_number = sess.table_number;
       return mapBill(billRow, attempts, sess.gst_rate_bps);
-    });
+      })
+    );
   }
 
   async requestBill(restaurantId: string, tableSessionId: string): Promise<BillDto> {
@@ -298,16 +324,29 @@ export class BillingService {
   }
 
   async listAdminBills(restaurantId: string): Promise<BillDto[]> {
-    return withTenantTransaction(this.pool, restaurantId, async (client) => {
-      // Ensure every active table session with accepted orders has an up-to-date open bill
-      const activeSessionsRes = await client.query<{ id: string }>(
-        `SELECT DISTINCT o.table_session_id AS id
-         FROM orders o
-         WHERE o.status IN ('Accepted', 'Preparing', 'Ready', 'Served')
-           AND NOT EXISTS (
-             SELECT 1 FROM bills b WHERE b.table_session_id = o.table_session_id
-           )`
-      );
+    return withDeadlockRetry("billing.listAdminBills", () =>
+      withTenantTransaction(this.pool, restaurantId, async (client) => {
+        // Ensure every active table session with accepted orders has an up-to-date open bill
+        const activeSessionsRes = await client.query<{ id: string }>(
+          `SELECT DISTINCT o.table_session_id AS id
+           FROM orders o
+           WHERE o.status IN ('Accepted', 'Preparing', 'Ready', 'Served')
+             AND NOT EXISTS (
+               SELECT 1 FROM bills b WHERE b.table_session_id = o.table_session_id
+             )
+           ORDER BY o.table_session_id`
+        );
+        if (activeSessionsRes.rows.length > 0) {
+          // Match recalculateAndGetBill's lock order (table_sessions FOR UPDATE before bills)
+          // in deterministic sorted order to eliminate cross-session deadlocks.
+          await client.query(
+            `SELECT id FROM table_sessions
+             WHERE id = ANY($1::uuid[])
+             ORDER BY id
+             FOR UPDATE`,
+            [activeSessionsRes.rows.map((r) => r.id)]
+          );
+        }
       for (const s of activeSessionsRes.rows) {
         const sessRes = await client.query<{ gst_rate_bps: number }>(
           `SELECT ol.gst_rate_bps
@@ -353,7 +392,8 @@ export class BillingService {
       return res.rows.map((row) =>
         mapBill(row, attemptsMap.get(row.id) ?? [], row.gst_rate_bps ?? 500)
       );
-    });
+      })
+    );
   }
 
   async getDailySalesReport(
