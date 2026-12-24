@@ -213,6 +213,10 @@ export const orderUpdateItemSchema = z.object({
   notes: optionalTrimmedString(500),
 });
 
+export const orderCancelSchema = z.object({
+  reason: nonEmptyShortString(500),
+});
+
 // --- Staff Management ---
 export const staffIdParamsSchema = z.object({
   staffId: uuidSchema,

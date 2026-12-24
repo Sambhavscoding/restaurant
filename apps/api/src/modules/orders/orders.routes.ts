@@ -11,6 +11,7 @@ import { requireGuestAuth } from "../../middleware/guest-auth.middleware.js";
 import { validateBody, validateParams } from "../../middleware/validate.js";
 import {
   orderAddItemSchema,
+  orderCancelSchema,
   orderIdParamsSchema,
   orderItemParamsSchema,
   orderUpdateItemSchema,
@@ -100,6 +101,7 @@ export function createOrdersRouter(
     `${API_PATHS.ORDERS_GUEST}/:orderId/accept`,
     staffAuth,
     waiterOnly,
+    validateParams(orderIdParamsSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const order = await ordersService.acceptOrder(
@@ -118,6 +120,7 @@ export function createOrdersRouter(
     `${API_PATHS.ORDERS_GUEST}/:orderId/allergy-check`,
     staffAuth,
     waiterOrAdmin,
+    validateParams(orderIdParamsSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const order = await ordersService.recordAllergyCheckAndAccept(
@@ -137,6 +140,7 @@ export function createOrdersRouter(
     `${API_PATHS.ORDERS_GUEST}/:orderId/served`,
     staffAuth,
     waiterOrAdmin,
+    validateParams(orderIdParamsSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         await ordersService.markOrderServed(
@@ -211,6 +215,7 @@ export function createOrdersRouter(
     `${API_PATHS.ORDERS_GUEST}/:orderId/items/:orderItemId`,
     staffAuth,
     waiterOrAdmin,
+    validateParams(orderItemParamsSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const order = await ordersService.removeOrderItem(
@@ -232,6 +237,8 @@ export function createOrdersRouter(
     `${API_PATHS.ORDERS_GUEST}/:orderId/cancel`,
     staffAuth,
     adminOnly,
+    validateParams(orderIdParamsSchema),
+    validateBody(orderCancelSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<CancelOrderRequest>;
