@@ -5,6 +5,7 @@ import type { ApiConfig } from "../../config/env.js";
 import { requireGuestAuth } from "../../middleware/guest-auth.middleware.js";
 import { validateBody } from "../../middleware/validate.js";
 import {
+  loyaltyMarketingConsentSchema,
   loyaltyOfferResponseSchema,
   loyaltyOtpRequestSchema,
   loyaltyOtpVerifySchema,
@@ -151,6 +152,7 @@ export function createLoyaltyRouter(
 
   router.post(
     API_PATHS.LOYALTY_MARKETING_CONSENT,
+    validateBody(loyaltyMarketingConsentSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const cookies = parseCookies(req.headers.cookie);

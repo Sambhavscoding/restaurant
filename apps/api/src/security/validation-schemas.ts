@@ -51,6 +51,10 @@ export const loyaltyRatingsSchema = z.object({
   privateFeedback: optionalTrimmedString(1000),
 });
 
+export const loyaltyMarketingConsentSchema = z.object({
+  optedIn: z.boolean(),
+});
+
 // --- Payments ---
 export const billIdParamsSchema = z.object({
   billId: uuidSchema,
