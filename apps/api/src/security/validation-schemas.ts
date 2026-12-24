@@ -80,6 +80,14 @@ export const paymentVerifyCashSchema = z.object({
   idempotencyKey: nonEmptyShortString(128),
 });
 
+export const attemptIdParamsSchema = z.object({
+  attemptId: uuidSchema,
+});
+
+export const paymentReconcileSchema = z.object({
+  simulatedOutcome: z.enum(["succeeded", "failed", "expired"]).optional(),
+});
+
 export const paymentWebhookBodySchema = z.object({
   eventId: z.string().trim().min(1).max(128).optional(),
   providerPaymentId: z.string().trim().min(1).max(128).optional(),
