@@ -3,6 +3,8 @@ import type { Pool } from "pg";
 import { API_PATHS, type ApiErrorResponse } from "@restaurant/shared";
 import { requireGuestAuth } from "../../middleware/guest-auth.middleware.js";
 import { requireRole, requireStaffAuth } from "../../middleware/staff-auth.middleware.js";
+import { validateBody } from "../../middleware/validate.js";
+import { privacyConsentWithdrawSchema } from "../../security/validation-schemas.js";
 import { AuditService, AuditServiceError } from "./audit.service.js";
 
 export function createAuditRouter(
@@ -42,6 +44,7 @@ export function createAuditRouter(
   router.post(
     API_PATHS.PRIVACY_CONSENT_WITHDRAW,
     guestAuth,
+    validateBody(privacyConsentWithdrawSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         if (!req.guestSession?.primaryDinerId) {

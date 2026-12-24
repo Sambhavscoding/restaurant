@@ -55,6 +55,11 @@ export const loyaltyMarketingConsentSchema = z.object({
   optedIn: z.boolean(),
 });
 
+// --- Audit / Privacy ---
+export const privacyConsentWithdrawSchema = z.object({
+  source: nonEmptyShortString(64).optional(),
+});
+
 // --- Payments ---
 export const billIdParamsSchema = z.object({
   billId: uuidSchema,
