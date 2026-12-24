@@ -212,3 +212,14 @@ export const orderUpdateItemSchema = z.object({
   quantity: z.number().finite().int().min(1).max(50),
   notes: optionalTrimmedString(500),
 });
+
+// --- Staff Management ---
+export const staffIdParamsSchema = z.object({
+  staffId: uuidSchema,
+});
+
+export const staffCreateSchema = z.object({
+  email: nonEmptyShortString(254),
+  displayName: nonEmptyShortString(120),
+  role: z.enum(["admin", "waiter", "kitchen"]),
+});
