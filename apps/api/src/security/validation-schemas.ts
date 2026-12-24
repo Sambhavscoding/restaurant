@@ -223,3 +223,25 @@ export const staffCreateSchema = z.object({
   displayName: nonEmptyShortString(120),
   role: z.enum(["admin", "waiter", "kitchen"]),
 });
+
+// --- Setup (Outlet & Tables) ---
+export const tableIdParamsSchema = z.object({
+  tableId: uuidSchema,
+});
+
+export const setupUpdateOutletSchema = z.object({
+  name: nonEmptyShortString(120),
+  gstRateBps: z.number().finite().int().min(0).max(5000).optional(),
+  aiChatEnabled: z.boolean().optional(),
+  timezone: nonEmptyShortString(64).optional(),
+});
+
+export const setupCreateTableSchema = z.object({
+  tableNumber: nonEmptyShortString(32),
+  assignedWaiterId: uuidSchema.nullable().optional(),
+});
+
+export const setupUpdateTableSchema = z.object({
+  tableNumber: nonEmptyShortString(32).optional(),
+  assignedWaiterId: uuidSchema.nullable().optional(),
+});

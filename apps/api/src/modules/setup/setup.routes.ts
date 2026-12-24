@@ -8,6 +8,13 @@ import {
   type UpdateTableRequest,
 } from "@restaurant/shared";
 import { requireRole, requireStaffAuth } from "../../middleware/staff-auth.middleware.js";
+import { validateBody, validateParams } from "../../middleware/validate.js";
+import {
+  setupCreateTableSchema,
+  setupUpdateOutletSchema,
+  setupUpdateTableSchema,
+  tableIdParamsSchema,
+} from "../../security/validation-schemas.js";
 import { SetupService, SetupServiceError } from "./setup.service.js";
 
 function handleSetupError(err: unknown, res: Response, next: NextFunction): void {
@@ -47,6 +54,7 @@ export function createSetupRouter(
     API_PATHS.ADMIN_OUTLET,
     auth,
     adminOnly,
+    validateBody(setupUpdateOutletSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<UpdateOutletRequest>;
@@ -85,6 +93,7 @@ export function createSetupRouter(
     API_PATHS.ADMIN_TABLES,
     auth,
     adminOnly,
+    validateBody(setupCreateTableSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<CreateTableRequest>;
@@ -107,6 +116,8 @@ export function createSetupRouter(
     `${API_PATHS.ADMIN_TABLES}/:tableId`,
     auth,
     adminOnly,
+    validateParams(tableIdParamsSchema),
+    validateBody(setupUpdateTableSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<UpdateTableRequest>;
@@ -130,6 +141,7 @@ export function createSetupRouter(
     `${API_PATHS.ADMIN_TABLES}/:tableId/regenerate-qr`,
     auth,
     adminOnly,
+    validateParams(tableIdParamsSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const table = await setupService.regenerateQrToken(
@@ -148,6 +160,7 @@ export function createSetupRouter(
     `${API_PATHS.ADMIN_TABLES}/:tableId/deactivate`,
     auth,
     adminOnly,
+    validateParams(tableIdParamsSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const table = await setupService.deactivateTable(
@@ -166,6 +179,7 @@ export function createSetupRouter(
     `${API_PATHS.ADMIN_TABLES}/:tableId/reactivate`,
     auth,
     adminOnly,
+    validateParams(tableIdParamsSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const table = await setupService.reactivateTable(
