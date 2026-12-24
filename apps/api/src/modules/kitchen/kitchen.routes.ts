@@ -2,6 +2,8 @@ import { Router, type NextFunction, type Request, type Response } from "express"
 import type { Pool } from "pg";
 import { API_PATHS, type ApiErrorResponse } from "@restaurant/shared";
 import { requireRole, requireStaffAuth } from "../../middleware/staff-auth.middleware.js";
+import { validateParams } from "../../middleware/validate.js";
+import { ticketIdParamsSchema } from "../../security/validation-schemas.js";
 import { KitchenService, KitchenServiceError } from "./kitchen.service.js";
 
 function handleKitchenError(err: unknown, res: Response, next: NextFunction): void {
@@ -42,6 +44,7 @@ export function createKitchenRouter(
     `${API_PATHS.KITCHEN_TICKETS}/:ticketId/start`,
     staffAuth,
     kitchenOnly,
+    validateParams(ticketIdParamsSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const ticket = await kitchenService.startTicket(
@@ -60,6 +63,7 @@ export function createKitchenRouter(
     `${API_PATHS.KITCHEN_TICKETS}/:ticketId/ready`,
     staffAuth,
     kitchenOnly,
+    validateParams(ticketIdParamsSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const ticket = await kitchenService.markTicketReady(
@@ -78,6 +82,7 @@ export function createKitchenRouter(
     `${API_PATHS.KITCHEN_TICKETS}/:ticketId/acknowledge-cancel`,
     staffAuth,
     kitchenOnly,
+    validateParams(ticketIdParamsSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const ticket = await kitchenService.acknowledgeCancelledTicket(

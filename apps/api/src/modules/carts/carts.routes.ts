@@ -11,12 +11,14 @@ import {
   type UpdateCartItemRequest,
 } from "@restaurant/shared";
 import { requireGuestAuth } from "../../middleware/guest-auth.middleware.js";
-import { validateBody, validateParams } from "../../middleware/validate.js";
+import { validateBody, validateParams, validateQuery } from "../../middleware/validate.js";
 import {
   cartAddItemSchema,
   cartApplyProposalSchema,
   cartCreateProposalSchema,
   cartItemIdParamsSchema,
+  cartRemoveItemBodySchema,
+  cartRemoveItemQuerySchema,
   cartSubmitSchema,
   cartUpdateItemSchema,
   tableCartItemParamsSchema,
@@ -131,6 +133,9 @@ export function createCartsRouter(
   router.delete(
     `${API_PATHS.CART_ITEMS}/:cartItemId`,
     guestAuth,
+    validateParams(cartItemIdParamsSchema),
+    validateQuery(cartRemoveItemQuerySchema),
+    validateBody(cartRemoveItemBodySchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<RemoveCartItemRequest>;
@@ -272,6 +277,9 @@ export function createCartsRouter(
     staffAuth,
     waiterOrAdmin,
     assignedOrAdmin,
+    validateParams(tableCartItemParamsSchema),
+    validateQuery(cartRemoveItemQuerySchema),
+    validateBody(cartRemoveItemBodySchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const sessionId = await resolveActiveSessionForTable(

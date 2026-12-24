@@ -12,6 +12,14 @@ import {
   requireStaffAuth,
   requireTableAssignment,
 } from "../../middleware/staff-auth.middleware.js";
+import { validateBody, validateParams } from "../../middleware/validate.js";
+import {
+  tableChangePrimaryDinerSchema,
+  tableIdParamsSchema,
+  tableMoveSchema,
+  tableOptionalReasonSchema,
+  tableReplaceCodeSchema,
+} from "../../security/validation-schemas.js";
 import { TableSessionError, TableSessionsService } from "./table-sessions.service.js";
 
 function handleTableError(err: unknown, res: Response, next: NextFunction): void {
@@ -57,6 +65,7 @@ export function createTablesRouter(
     auth,
     waiterOrAdmin,
     assignedOrAdmin,
+    validateParams(tableIdParamsSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const result = await tableSessionsService.openTableSession(
@@ -76,6 +85,8 @@ export function createTablesRouter(
     auth,
     waiterOrAdmin,
     assignedOrAdmin,
+    validateParams(tableIdParamsSchema),
+    validateBody(tableReplaceCodeSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<ReplaceJoinCodeRequest>;
@@ -100,6 +111,8 @@ export function createTablesRouter(
     auth,
     waiterOrAdmin,
     assignedOrAdmin,
+    validateParams(tableIdParamsSchema),
+    validateBody(tableOptionalReasonSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as { reason?: string };
@@ -121,6 +134,8 @@ export function createTablesRouter(
     auth,
     waiterOrAdmin,
     assignedOrAdmin,
+    validateParams(tableIdParamsSchema),
+    validateBody(tableOptionalReasonSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as { reason?: string };
@@ -142,6 +157,8 @@ export function createTablesRouter(
     auth,
     waiterOrAdmin,
     assignedOrAdmin,
+    validateParams(tableIdParamsSchema),
+    validateBody(tableMoveSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<MoveTableRequest>;
@@ -163,6 +180,7 @@ export function createTablesRouter(
     auth,
     waiterOrAdmin,
     assignedOrAdmin,
+    validateParams(tableIdParamsSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const table = await tableSessionsService.markTableClean(
@@ -182,6 +200,7 @@ export function createTablesRouter(
     auth,
     waiterOrAdmin,
     assignedOrAdmin,
+    validateParams(tableIdParamsSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const session = await tableSessionsService.acknowledgeJoinAlert(
@@ -201,6 +220,8 @@ export function createTablesRouter(
     auth,
     waiterOrAdmin,
     assignedOrAdmin,
+    validateParams(tableIdParamsSchema),
+    validateBody(tableChangePrimaryDinerSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<ChangePrimaryDinerRequest>;
@@ -225,6 +246,7 @@ export function createTablesRouter(
     auth,
     waiterOrAdmin,
     assignedOrAdmin,
+    validateParams(tableIdParamsSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const session = await tableSessionsService.clearAllergyHold(

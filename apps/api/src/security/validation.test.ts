@@ -83,7 +83,7 @@ test("SEC-14: runtime validation rejects wrong type, oversize, and missing field
   async function postJson(
     path: string,
     body: unknown,
-    opts: { cookie?: string; ip?: string; method?: "POST" | "PATCH" } = {}
+    opts: { cookie?: string; ip?: string; method?: "POST" | "PATCH" | "DELETE" } = {}
   ) {
     const res = await fetch(`${baseUrl}${path}`, {
       method: opts.method ?? "POST",
@@ -203,6 +203,34 @@ test("SEC-14: runtime validation rejects wrong type, oversize, and missing field
     assertValidationError(
       await postJson(`${API_PATHS.CART_ITEMS}/${VALID_UUID}`, { quantity: 100, expectedVersion: 0 }, { cookie: guestCookie, method: "PATCH" }),
       "cart update oversize quantity"
+    );
+    assertValidationError(
+      await postJson(`${API_PATHS.CART_ITEMS}/not-a-uuid`, {}, { cookie: guestCookie, method: "DELETE" }),
+      "cart delete invalid uuid"
+    );
+    assertValidationError(
+      await postJson(`${API_PATHS.CART_ITEMS}/${VALID_UUID}?expectedVersion=abc`, {}, { cookie: guestCookie, method: "DELETE" }),
+      "cart delete invalid query expectedVersion"
+    );
+    assertValidationError(
+      await postJson(`${API_PATHS.CART_ITEMS}/${VALID_UUID}`, { expectedVersion: -1 }, { cookie: guestCookie, method: "DELETE" }),
+      "cart delete invalid body expectedVersion"
+    );
+    assertValidationError(
+      await postJson(`${API_PATHS.WAITER_TABLES}/not-a-uuid/cart/items/${VALID_UUID}`, {}, { cookie: staffCookie, method: "DELETE" }),
+      "waiter cart delete invalid tableId"
+    );
+    assertValidationError(
+      await postJson(`${API_PATHS.WAITER_TABLES}/${TABLE_UUID}/cart/items/not-a-uuid`, {}, { cookie: staffCookie, method: "DELETE" }),
+      "waiter cart delete invalid cartItemId"
+    );
+    assertValidationError(
+      await postJson(`${API_PATHS.WAITER_TABLES}/${TABLE_UUID}/cart/items/${VALID_UUID}?expectedVersion=abc`, {}, { cookie: staffCookie, method: "DELETE" }),
+      "waiter cart delete invalid query expectedVersion"
+    );
+    assertValidationError(
+      await postJson(`${API_PATHS.WAITER_TABLES}/${TABLE_UUID}/cart/items/${VALID_UUID}`, { expectedVersion: -1 }, { cookie: staffCookie, method: "DELETE" }),
+      "waiter cart delete invalid body expectedVersion"
     );
     assertValidationError(
       await postJson(API_PATHS.CART_PROPOSALS, { baseCartVersion: 0, operations: [] }, { cookie: guestCookie }),

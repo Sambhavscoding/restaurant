@@ -51,6 +51,15 @@ export const loyaltyRatingsSchema = z.object({
   privateFeedback: optionalTrimmedString(1000),
 });
 
+export const loyaltyMarketingConsentSchema = z.object({
+  optedIn: z.boolean(),
+});
+
+// --- Audit / Privacy ---
+export const privacyConsentWithdrawSchema = z.object({
+  source: nonEmptyShortString(64).optional(),
+});
+
 // --- Payments ---
 export const billIdParamsSchema = z.object({
   billId: uuidSchema,
@@ -69,6 +78,14 @@ export const paymentOnlineSchema = z.object({
 
 export const paymentVerifyCashSchema = z.object({
   idempotencyKey: nonEmptyShortString(128),
+});
+
+export const attemptIdParamsSchema = z.object({
+  attemptId: uuidSchema,
+});
+
+export const paymentReconcileSchema = z.object({
+  simulatedOutcome: z.enum(["succeeded", "failed", "expired"]).optional(),
 });
 
 export const paymentWebhookBodySchema = z.object({
@@ -211,4 +228,161 @@ export const orderAddItemSchema = z.object({
 export const orderUpdateItemSchema = z.object({
   quantity: z.number().finite().int().min(1).max(50),
   notes: optionalTrimmedString(500),
+});
+
+export const orderCancelSchema = z.object({
+  reason: nonEmptyShortString(500),
+});
+
+// --- Staff Management ---
+export const staffIdParamsSchema = z.object({
+  staffId: uuidSchema,
+});
+
+export const staffCreateSchema = z.object({
+  email: nonEmptyShortString(254),
+  displayName: nonEmptyShortString(120),
+  role: z.enum(["admin", "waiter", "kitchen"]),
+});
+
+// --- Setup (Outlet & Tables) ---
+export const tableIdParamsSchema = z.object({
+  tableId: uuidSchema,
+});
+
+export const setupUpdateOutletSchema = z.object({
+  name: nonEmptyShortString(120),
+  gstRateBps: z.number().finite().int().min(0).max(5000).optional(),
+  aiChatEnabled: z.boolean().optional(),
+  timezone: nonEmptyShortString(64).optional(),
+});
+
+export const setupCreateTableSchema = z.object({
+  tableNumber: nonEmptyShortString(32),
+  assignedWaiterId: uuidSchema.nullable().optional(),
+});
+
+export const setupUpdateTableSchema = z.object({
+  tableNumber: nonEmptyShortString(32).optional(),
+  assignedWaiterId: uuidSchema.nullable().optional(),
+});
+
+// --- Menu ---
+export const menuCategoryIdParamsSchema = z.object({
+  categoryId: uuidSchema,
+});
+
+export const menuItemIdParamsSchema = z.object({
+  itemId: uuidSchema,
+});
+
+export const menuCreateCategorySchema = z.object({
+  nameEn: nonEmptyShortString(120),
+  nameHi: nullableOptionalString(120),
+  nameBn: nullableOptionalString(120),
+  sortOrder: z.number().finite().int().min(0).max(10_000).optional(),
+});
+
+export const menuUpdateCategorySchema = z.object({
+  nameEn: nonEmptyShortString(120).optional(),
+  nameHi: nullableOptionalString(120),
+  nameBn: nullableOptionalString(120),
+  sortOrder: z.number().finite().int().min(0).max(10_000).optional(),
+  isActive: z.boolean().optional(),
+});
+
+export const menuCreateItemSchema = z.object({
+  categoryId: uuidSchema,
+  nameEn: nonEmptyShortString(200),
+  nameHi: nullableOptionalString(200),
+  nameBn: nullableOptionalString(200),
+  descriptionEn: nullableOptionalString(1000),
+  descriptionHi: nullableOptionalString(1000),
+  descriptionBn: nullableOptionalString(1000),
+  pricePaise: z.number().finite().int().positive().max(100_000_000),
+  prepMinutes: z.number().finite().int().min(0).max(600).nullable().optional(),
+  dietaryTag: z.enum(["veg", "non_veg", "jain"]).optional(),
+  allergenTags: z.array(z.string().max(64)).max(30).optional(),
+  searchAliases: z.array(z.string().max(100)).max(30).optional(),
+  isAvailable: z.boolean().optional(),
+});
+
+export const menuUpdateItemSchema = z.object({
+  categoryId: uuidSchema.optional(),
+  nameEn: nonEmptyShortString(200).optional(),
+  nameHi: nullableOptionalString(200),
+  nameBn: nullableOptionalString(200),
+  descriptionEn: nullableOptionalString(1000),
+  descriptionHi: nullableOptionalString(1000),
+  descriptionBn: nullableOptionalString(1000),
+  pricePaise: z.number().finite().int().positive().max(100_000_000).optional(),
+  prepMinutes: z.number().finite().int().min(0).max(600).nullable().optional(),
+  dietaryTag: z.enum(["veg", "non_veg", "jain"]).optional(),
+  allergenTags: z.array(z.string().max(64)).max(30).optional(),
+  searchAliases: z.array(z.string().max(100)).max(30).optional(),
+  isAvailable: z.boolean().optional(),
+});
+
+export const menuVerifyAllergensSchema = z.object({
+  allergenTags: z.array(z.string().max(64)).max(30),
+  verified: z.boolean(),
+});
+
+export const menuToggleAvailabilitySchema = z.object({
+  isAvailable: z.boolean(),
+});
+
+// --- Kitchen ---
+export const ticketIdParamsSchema = z.object({
+  ticketId: uuidSchema,
+});
+
+// --- Tables (Waiter/Admin actions) ---
+export const tableReplaceCodeSchema = z.object({
+  reason: nonEmptyShortString(500),
+  disconnectAllGuests: z.boolean().optional(),
+});
+
+export const tableOptionalReasonSchema = z.object({
+  reason: optionalTrimmedString(500),
+});
+
+export const tableMoveSchema = z.object({
+  destinationTableId: uuidSchema,
+});
+
+export const tableChangePrimaryDinerSchema = z.object({
+  phone: nonEmptyShortString(32),
+  reason: optionalTrimmedString(500),
+});
+
+// --- Service Requests ---
+export const serviceRequestIdParamsSchema = z.object({
+  requestId: uuidSchema,
+});
+
+export const serviceRequestCreateSchema = z.object({
+  requestType: z.enum(["call_waiter", "water", "tissues", "cutlery", "cleaning"]),
+});
+
+// --- Recovery ---
+export const recoveryStartSchema = z.object({
+  notes: optionalTrimmedString(1000),
+});
+
+export const recoveryCheckOrderSchema = z.object({
+  recordedState: z.enum([
+    "needs_check",
+    "not_started",
+    "preparing",
+    "ready",
+    "served",
+    "unclear",
+  ]),
+  freshAllergyChecked: z.boolean(),
+});
+
+export const recoveryCheckTableSchema = z.object({
+  paymentsReconciled: z.boolean(),
+  codesReconciled: z.boolean(),
 });

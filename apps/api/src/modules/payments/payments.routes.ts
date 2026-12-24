@@ -20,9 +20,11 @@ import {
 import { BillingServiceError } from "../billing/billing.service.js";
 import { sendValidationError, validateBody, validateParams } from "../../middleware/validate.js";
 import {
+  attemptIdParamsSchema,
   billIdParamsSchema,
   paymentCashIntentSchema,
   paymentOnlineSchema,
+  paymentReconcileSchema,
   paymentVerifyCashSchema,
 } from "../../security/validation-schemas.js";
 import { PaymentsService, PaymentsServiceError } from "./payments.service.js";
@@ -221,6 +223,8 @@ export function createPaymentsRouter(
   // Gateway status reconciliation (Admin or Guest controller)
   router.post(
     `${API_PATHS.PAYMENTS_RECONCILE}/:attemptId/reconcile`,
+    validateParams(attemptIdParamsSchema),
+    validateBody(paymentReconcileSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const cookies = parseCookies(req.headers.cookie);

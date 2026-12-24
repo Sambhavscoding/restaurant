@@ -6,6 +6,11 @@ import {
   type CreateStaffMemberRequest,
 } from "@restaurant/shared";
 import { requireRole, requireStaffAuth } from "../middleware/staff-auth.middleware.js";
+import { validateBody, validateParams } from "../middleware/validate.js";
+import {
+  staffCreateSchema,
+  staffIdParamsSchema,
+} from "../security/validation-schemas.js";
 import { AuthServiceError, StaffAuthService } from "./staff-auth.service.js";
 
 function handleStaffError(err: unknown, res: Response, next: NextFunction): void {
@@ -45,6 +50,7 @@ export function createStaffManagementRouter(
     API_PATHS.STAFF_MEMBERS,
     auth,
     adminOnly,
+    validateBody(staffCreateSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<CreateStaffMemberRequest>;
@@ -68,6 +74,7 @@ export function createStaffManagementRouter(
     `${API_PATHS.STAFF_MEMBERS}/:staffId/deactivate`,
     auth,
     adminOnly,
+    validateParams(staffIdParamsSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         await authService.deactivateStaff(

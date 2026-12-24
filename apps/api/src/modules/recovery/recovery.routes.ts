@@ -6,6 +6,14 @@ import {
   type RecoveryOrderState,
 } from "@restaurant/shared";
 import { requireRole, requireStaffAuth } from "../../middleware/staff-auth.middleware.js";
+import { validateBody, validateParams } from "../../middleware/validate.js";
+import {
+  orderIdParamsSchema,
+  recoveryCheckOrderSchema,
+  recoveryCheckTableSchema,
+  recoveryStartSchema,
+  tableIdParamsSchema,
+} from "../../security/validation-schemas.js";
 import { RecoveryService, RecoveryServiceError } from "./recovery.service.js";
 
 function handleRecoveryError(err: unknown, res: Response, next: NextFunction): void {
@@ -45,6 +53,7 @@ export function createRecoveryRouter(
     API_PATHS.ADMIN_RECOVERY_START,
     staffAuth,
     adminOnly,
+    validateBody(recoveryStartSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as { notes?: string };
@@ -64,6 +73,8 @@ export function createRecoveryRouter(
     `${API_PATHS.ADMIN_RECOVERY}/orders/:orderId/check`,
     staffAuth,
     waiterOrAdmin,
+    validateParams(orderIdParamsSchema),
+    validateBody(recoveryCheckOrderSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as {
@@ -88,6 +99,8 @@ export function createRecoveryRouter(
     `${API_PATHS.ADMIN_RECOVERY}/tables/:tableId/check`,
     staffAuth,
     waiterOrAdmin,
+    validateParams(tableIdParamsSchema),
+    validateBody(recoveryCheckTableSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as {

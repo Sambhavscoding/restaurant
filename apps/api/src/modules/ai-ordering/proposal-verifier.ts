@@ -88,10 +88,6 @@ function getItemVariants(item: PublicMenuItemDto): string[] {
   ].filter(Boolean);
 }
 
-function canonicalTokens(text: string): string[] {
-  return text.split(" ").filter(Boolean).map(canonicalizeFoodToken);
-}
-
 function findPhraseOccurrences(tokens: string[], phraseTokens: string[]): number[] {
   if (phraseTokens.length === 0 || phraseTokens.length > tokens.length) return [];
   const canonTokens = tokens.map(canonicalizeFoodToken);

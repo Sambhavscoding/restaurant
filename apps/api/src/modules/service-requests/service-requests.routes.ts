@@ -7,6 +7,11 @@ import {
 } from "@restaurant/shared";
 import { requireGuestAuth } from "../../middleware/guest-auth.middleware.js";
 import { requireRole, requireStaffAuth } from "../../middleware/staff-auth.middleware.js";
+import { validateBody, validateParams } from "../../middleware/validate.js";
+import {
+  serviceRequestCreateSchema,
+  serviceRequestIdParamsSchema,
+} from "../../security/validation-schemas.js";
 import {
   ServiceRequestError,
   ServiceRequestsService,
@@ -55,6 +60,7 @@ export function createServiceRequestsRouter(
   router.post(
     API_PATHS.SERVICE_REQUESTS_GUEST,
     guestAuth,
+    validateBody(serviceRequestCreateSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = (req.body ?? {}) as Partial<CreateServiceRequestInput>;
@@ -92,6 +98,7 @@ export function createServiceRequestsRouter(
     `${API_PATHS.SERVICE_REQUESTS_STAFF}/:requestId/acknowledge`,
     staffAuth,
     waiterOrAdmin,
+    validateParams(serviceRequestIdParamsSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const request = await service.acknowledgeRequest(
@@ -111,6 +118,7 @@ export function createServiceRequestsRouter(
     `${API_PATHS.SERVICE_REQUESTS_STAFF}/:requestId/resolve`,
     staffAuth,
     waiterOrAdmin,
+    validateParams(serviceRequestIdParamsSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const request = await service.resolveRequest(
