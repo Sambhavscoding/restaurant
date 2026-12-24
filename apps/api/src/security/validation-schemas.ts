@@ -338,3 +338,12 @@ export const tableChangePrimaryDinerSchema = z.object({
   phone: nonEmptyShortString(32),
   reason: optionalTrimmedString(500),
 });
+
+// --- Service Requests ---
+export const serviceRequestIdParamsSchema = z.object({
+  requestId: uuidSchema,
+});
+
+export const serviceRequestCreateSchema = z.object({
+  requestType: z.enum(["call_waiter", "water", "tissues", "cutlery", "cleaning"]),
+});
