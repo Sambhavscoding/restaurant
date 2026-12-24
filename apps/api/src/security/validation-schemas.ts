@@ -319,3 +319,22 @@ export const menuToggleAvailabilitySchema = z.object({
 export const ticketIdParamsSchema = z.object({
   ticketId: uuidSchema,
 });
+
+// --- Tables (Waiter/Admin actions) ---
+export const tableReplaceCodeSchema = z.object({
+  reason: nonEmptyShortString(500),
+  disconnectAllGuests: z.boolean().optional(),
+});
+
+export const tableOptionalReasonSchema = z.object({
+  reason: optionalTrimmedString(500),
+});
+
+export const tableMoveSchema = z.object({
+  destinationTableId: uuidSchema,
+});
+
+export const tableChangePrimaryDinerSchema = z.object({
+  phone: nonEmptyShortString(32),
+  reason: optionalTrimmedString(500),
+});
