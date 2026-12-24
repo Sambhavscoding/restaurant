@@ -1,3 +1,5 @@
+// Manual verification script — requires SARVAM_API_KEY.
+// Not run in CI or automated test suites.
 /**
  * Manual, opt-in real Sarvam menu import verification script.
  * NOT run by `npm test` or CI.
