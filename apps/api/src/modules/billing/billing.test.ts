@@ -236,7 +236,7 @@ function createBillingMemoryPool() {
             number,
             string,
           ];
-          const id = `att-${++seq}`;
+          const id = `00000000-0000-4000-8000-${String(++seq).padStart(12, "0")}`;
           const row: AttemptMem = {
             id,
             restaurant_id,
@@ -257,7 +257,7 @@ function createBillingMemoryPool() {
         }
         const [restaurant_id, bill_id, method, amount_paise, provider, provider_payment_id, idempotency_key, expires_at] =
           params as [string, string, "upi" | "card", number, string, string, string, Date];
-        const id = `att-${++seq}`;
+        const id = `00000000-0000-4000-8000-${String(++seq).padStart(12, "0")}`;
         const row: AttemptMem = {
           id,
           restaurant_id,
@@ -770,7 +770,7 @@ test("Payment simulator lock blocks guest simulatedOutcome and non-test_only mod
   const testBaseUrl = `http://127.0.0.1:${(testServer.address() as AddressInfo).port}`;
 
   try {
-    const guestRes = await fetch(`${testBaseUrl}/api/payments/att-any/reconcile`, {
+    const guestRes = await fetch(`${testBaseUrl}/api/payments/00000000-0000-4000-8000-000000000099/reconcile`, {
       method: "POST",
       headers: {
         Cookie: `${GUEST_SESSION_COOKIE_NAME}=gtok`,
@@ -798,7 +798,7 @@ test("Payment simulator lock blocks guest simulatedOutcome and non-test_only mod
   const gwBaseUrl = `http://127.0.0.1:${(gwServer.address() as AddressInfo).port}`;
 
   try {
-    const adminSimRes = await fetch(`${gwBaseUrl}/api/payments/att-any/reconcile`, {
+    const adminSimRes = await fetch(`${gwBaseUrl}/api/payments/00000000-0000-4000-8000-000000000099/reconcile`, {
       method: "POST",
       headers: {
         Cookie: `${STAFF_SESSION_COOKIE_NAME}=stok`,
