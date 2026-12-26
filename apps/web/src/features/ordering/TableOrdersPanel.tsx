@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Bell, BellRing, Check, Droplets, Sparkles, Utensils } from "lucide-react";
 import {
   API_PATHS,
   type BillDto,
@@ -11,6 +12,11 @@ import {
   type ServiceRequestType,
 } from "@restaurant/shared";
 import { ConnectionStatusBanner } from "@/components/ConnectionStatusBanner";
+import {
+  IconMorph,
+  PulseButton,
+  triggerHaptic,
+} from "@/components/motion/primitives";
 import { getWebEnvConfig } from "@/lib/env";
 import { useRealtime } from "@/lib/realtime/useRealtime";
 
@@ -21,6 +27,22 @@ const REQUEST_LABELS: Array<{ type: ServiceRequestType; label: string }> = [
   { type: "cutlery", label: "Cutlery" },
   { type: "cleaning", label: "Cleaning" },
 ];
+
+function ServiceIcon({ type, confirmed }: { type: ServiceRequestType; confirmed: boolean }) {
+  if (confirmed) {
+    return type === "call_waiter" ? <BellRing size={15} /> : <Check size={15} />;
+  }
+  switch (type) {
+    case "call_waiter":
+      return <Bell size={15} />;
+    case "water":
+      return <Droplets size={15} />;
+    case "cutlery":
+      return <Utensils size={15} />;
+    default:
+      return <Sparkles size={15} />;
+  }
+}
 
 function formatPrepTimer(expectedReadyAt: string, nowMs: number): string {
   const diffSec = Math.round((new Date(expectedReadyAt).getTime() - nowMs) / 1000);
@@ -41,54 +63,100 @@ export function TableOrdersPanel() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [sessionEnded, setSessionEnded] = useState(false);
+  const [sendingRequest, setSendingRequest] = useState<ServiceRequestType | null>(null);
+  const [confirmedRequest, setConfirmedRequest] = useState<ServiceRequestType | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
   const [serverPaymentMode, setServerPaymentMode] = useState<PaymentMode | null>(null);
   const [serverEnv, setServerEnv] = useState<string | null>(null);
+  const sessionEndedRef = useRef(false);
   const webPaymentMode = getWebEnvConfig().paymentMode;
   const isSimulatorActive =
     webPaymentMode === "test_only" &&
     serverPaymentMode === "test_only" &&
     serverEnv !== "production";
 
+  const endSession = useCallback((message?: string) => {
+    if (sessionEndedRef.current) return;
+    sessionEndedRef.current = true;
+    setSessionEnded(true);
+    setLoading(false);
+    setError(message ?? "Session ended. Please scan the table QR or ask your waiter for help.");
+  }, []);
+
   const loadData = useCallback(async (silent = false) => {
+    if (sessionEndedRef.current) return;
     if (!silent) setLoading(true);
     try {
-      const [ordRes, reqRes, billRes, statusRes] = await Promise.all([
-        fetch(API_PATHS.ORDERS_GUEST, { credentials: "include", cache: "no-store" }),
-        fetch(API_PATHS.SERVICE_REQUESTS_GUEST, { credentials: "include", cache: "no-store" }),
-        fetch(API_PATHS.BILLING_GUEST, { credentials: "include", cache: "no-store" }),
-        fetch(API_PATHS.PROTOTYPE_STATUS, { cache: "no-store" }),
-      ]);
-      if (statusRes.ok) {
-        const sData = (await statusRes.json()) as PrototypeStatusResponse;
-        setServerPaymentMode(sData.paymentMode);
-        setServerEnv(sData.environment);
+      const ordRes = await fetch(API_PATHS.ORDERS_GUEST, {
+        credentials: "include",
+        cache: "no-store",
+      });
+      if (sessionEndedRef.current) return;
+      if (ordRes.status === 401) {
+        const ordErr = await ordRes.json().catch(() => ({}));
+        endSession(ordErr?.error?.message);
+        return;
       }
       const ordData = await ordRes.json();
+      if (sessionEndedRef.current) return;
       if (!ordRes.ok) {
         throw new Error(ordData?.error?.message ?? "Controller session required.");
       }
       setOrders(ordData.orders as OrderDto[]);
 
+      const [reqRes, billRes, statusRes] = await Promise.all([
+        fetch(API_PATHS.SERVICE_REQUESTS_GUEST, {
+          credentials: "include",
+          cache: "no-store",
+        }),
+        fetch(API_PATHS.BILLING_GUEST, {
+          credentials: "include",
+          cache: "no-store",
+        }),
+        fetch(API_PATHS.PROTOTYPE_STATUS, {
+          cache: "no-store",
+        }),
+      ]);
+      if (sessionEndedRef.current) return;
+      if (reqRes.status === 401 || billRes.status === 401) {
+        endSession();
+        return;
+      }
+      if (statusRes.ok) {
+        const sData = (await statusRes.json()) as PrototypeStatusResponse;
+        if (sessionEndedRef.current) return;
+        setServerPaymentMode(sData.paymentMode);
+        setServerEnv(sData.environment);
+      }
+
       if (reqRes.ok) {
         const reqData = await reqRes.json();
+        if (sessionEndedRef.current) return;
         setRequests(reqData.requests as ServiceRequestDto[]);
       }
       if (billRes.ok) {
         const billData = await billRes.json();
+        if (sessionEndedRef.current) return;
         setBill((billData.bill ?? null) as BillDto | null);
       }
       setError(null);
     } catch (err) {
+      if (sessionEndedRef.current) return;
       if (!silent) setError(err instanceof Error ? err.message : "Failed to load orders");
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && !sessionEndedRef.current) {
+        setLoading(false);
+      }
     }
-  }, []);
+  }, [endSession]);
 
   const realtimeState = useRealtime({
     actorType: "guest",
+    enabled: !sessionEnded,
     onFetchSnapshot: () => loadData(orders.length > 0),
     onEvent: (event) => {
+      if (sessionEndedRef.current) return;
       if (event.type === "bill.paid") {
         const paidMethod = (event.payload.paidMethod as BillDto["paidMethod"]) ?? "cash";
         setBill((prev) =>
@@ -104,106 +172,159 @@ export function TableOrdersPanel() {
   });
 
   useEffect(() => {
+    void loadData(false);
+  }, [loadData]);
+
+  useEffect(() => {
+    if (realtimeState.status === "revoked") {
+      endSession(realtimeState.revokedMessage ?? undefined);
+    }
+  }, [realtimeState.status, realtimeState.revokedMessage, endSession]);
+
+  useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
 
   async function handleServiceRequest(requestType: ServiceRequestType) {
+    if (sendingRequest || sessionEndedRef.current) return;
+    setSendingRequest(requestType);
     setError(null);
     setNotice(null);
-    const res = await fetch(API_PATHS.SERVICE_REQUESTS_GUEST, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "fetch",
-      },
-      credentials: "include",
-      body: JSON.stringify({ requestType }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setError(data?.error?.message ?? "Failed to send request");
-      return;
+    try {
+      const res = await fetch(API_PATHS.SERVICE_REQUESTS_GUEST, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        credentials: "include",
+        body: JSON.stringify({ requestType }),
+      });
+      if (res.status === 401) {
+        const data = await res.json().catch(() => ({}));
+        endSession(data?.error?.message);
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data?.error?.message ?? "Failed to send request");
+        return;
+      }
+      setConfirmedRequest(requestType);
+      triggerHaptic(18);
+      setTimeout(() => {
+        setConfirmedRequest((prev) => (prev === requestType ? null : prev));
+      }, 1800);
+      await loadData(true);
+    } finally {
+      setSendingRequest(null);
     }
-    setNotice("Request sent to your waiter.");
-    await loadData(true);
   }
 
   async function handleStartOnlinePayment(method: "upi" | "card") {
-    if (!bill) return;
+    if (!bill || busyAction) return;
+    setBusyAction(`pay-${method}`);
     setError(null);
     setNotice(null);
-    const idempotencyKey =
-      typeof crypto !== "undefined" && "randomUUID" in crypto
-        ? crypto.randomUUID()
-        : `pay-${bill.id}-${Date.now()}`;
-    const res = await fetch(API_PATHS.PAYMENTS_ONLINE, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "fetch",
-      },
-      credentials: "include",
-      body: JSON.stringify({
-        method,
-        amountPaise: bill.totalPaise,
-        idempotencyKey,
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setError(data?.error?.message ?? "Could not start online payment");
-      return;
+    try {
+      const idempotencyKey =
+        typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `pay-${bill.id}-${Date.now()}`;
+      const res = await fetch(API_PATHS.PAYMENTS_ONLINE, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        credentials: "include",
+        body: JSON.stringify({
+          method,
+          amountPaise: bill.totalPaise,
+          idempotencyKey,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data?.error?.message ?? "Could not start online payment");
+        return;
+      }
+      setNotice(`Test-only ${method.toUpperCase()} payment initiated (pending confirmation).`);
+      await loadData(true);
+    } finally {
+      setBusyAction(null);
     }
-    setNotice(`Test-only ${method.toUpperCase()} payment initiated (pending confirmation).`);
-    await loadData(true);
   }
 
   async function handleRequestBill() {
+    if (busyAction) return;
+    setBusyAction("request-bill");
     setError(null);
     setNotice(null);
-    const res = await fetch(API_PATHS.BILLING_REQUEST, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "fetch",
-      },
-      credentials: "include",
-      body: JSON.stringify({}),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setError(data?.error?.message ?? "Could not request bill");
-      return;
+    try {
+      const res = await fetch(API_PATHS.BILLING_REQUEST, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        credentials: "include",
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data?.error?.message ?? "Could not request bill");
+        return;
+      }
+      triggerHaptic(18);
+      setNotice("Bill requested. Your waiter has been notified.");
+      await loadData(true);
+    } finally {
+      setBusyAction(null);
     }
-    setNotice("Bill requested. Your waiter has been notified.");
-    await loadData(true);
   }
 
   async function handleChooseCash() {
-    if (!bill) return;
+    if (!bill || busyAction) return;
+    setBusyAction("pay-cash");
     setError(null);
     setNotice(null);
-    const idempotencyKey =
-      typeof crypto !== "undefined" && "randomUUID" in crypto
-        ? crypto.randomUUID()
-        : `cash-${bill.id}-${Date.now()}`;
-    const res = await fetch(API_PATHS.PAYMENTS_CASH_INTENT, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "fetch",
-      },
-      credentials: "include",
-      body: JSON.stringify({ idempotencyKey }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setError(data?.error?.message ?? "Could not select cash payment");
-      return;
+    try {
+      const idempotencyKey =
+        typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `cash-${bill.id}-${Date.now()}`;
+      const res = await fetch(API_PATHS.PAYMENTS_CASH_INTENT, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        credentials: "include",
+        body: JSON.stringify({ idempotencyKey }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data?.error?.message ?? "Could not select cash payment");
+        return;
+      }
+      triggerHaptic(16);
+      setNotice("Your waiter will come to collect cash.");
+      await loadData(true);
+    } finally {
+      setBusyAction(null);
     }
-    setNotice("Your waiter will come to collect cash.");
-    await loadData(true);
+  }
+
+  if (sessionEnded) {
+    return (
+      <div className="card-compact" role="alert" data-testid="guest-session-ended">
+        <div className="alert alert-error">
+          {error ?? "Session ended. Please scan the table QR or ask your waiter for help."}
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -220,16 +341,31 @@ export function TableOrdersPanel() {
       <section className="card-compact" style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
         <h2 style={{ fontSize: "16px", fontWeight: 700 }}>Quick Table Service</h2>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "8px" }}>
-          {REQUEST_LABELS.map((r) => (
-            <button
-              key={r.type}
-              type="button"
-              className="btn btn-sm"
-              onClick={() => void handleServiceRequest(r.type)}
-            >
-              {r.label}
-            </button>
-          ))}
+          {REQUEST_LABELS.map((r) => {
+            const isSending = sendingRequest === r.type;
+            const isConfirmed = confirmedRequest === r.type;
+            return (
+              <PulseButton
+                key={r.type}
+                confirmed={isConfirmed}
+                className={`btn btn-sm${isConfirmed ? " btn-primary" : ""}`}
+                disabled={Boolean(sendingRequest)}
+                onClick={() => void handleServiceRequest(r.type)}
+                style={{ minHeight: "48px" }}
+              >
+                {isSending ? (
+                  <><span className="spinner" /> Sending...</>
+                ) : (
+                  <>
+                    <IconMorph iconKey={isConfirmed ? `${r.type}-ok` : r.type}>
+                      <ServiceIcon type={r.type} confirmed={isConfirmed} />
+                    </IconMorph>
+                    <span>{isConfirmed ? "Sent" : r.label}</span>
+                  </>
+                )}
+              </PulseButton>
+            );
+          })}
         </div>
         {requests.length > 0 && (
           <div className="meta" style={{ fontSize: "12px" }}>
@@ -282,15 +418,18 @@ export function TableOrdersPanel() {
           </div>
 
           {!bill.billRequestedAt && bill.status === "open" && (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
+            <PulseButton
+              className="btn btn-primary btn-lg btn-full"
               data-testid="request-bill-btn"
-              disabled={bill.totalPaise <= 0}
+              disabled={bill.totalPaise <= 0 || Boolean(busyAction)}
               onClick={() => void handleRequestBill()}
             >
-              Request Bill
-            </button>
+              {busyAction === "request-bill" ? (
+                <><span className="spinner" /> Sending...</>
+              ) : (
+                "Request Bill"
+              )}
+            </PulseButton>
           )}
 
           {bill.billRequestedAt && (
@@ -318,34 +457,42 @@ export function TableOrdersPanel() {
             !bill.hasPendingOnlineAttempt &&
             !bill.hasPendingCashAttempt &&
             !bill.cashCollectedAt && (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "8px" }}>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
+              <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: "8px" }}>
+                <PulseButton
+                  className="btn btn-primary btn-lg btn-full"
                   data-testid="pay-cash-btn"
+                  disabled={Boolean(busyAction)}
                   onClick={() => void handleChooseCash()}
                 >
-                  Pay Cash
-                </button>
+                  {busyAction === "pay-cash" ? (
+                    <><span className="spinner" /> Sending...</>
+                  ) : (
+                    "Pay Cash"
+                  )}
+                </PulseButton>
                 {isSimulatorActive && (
-                  <>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
                     <button
                       type="button"
                       className="btn btn-sm"
                       data-testid="pay-upi-btn"
+                      disabled={Boolean(busyAction)}
                       onClick={() => void handleStartOnlinePayment("upi")}
+                      style={{ minHeight: "48px" }}
                     >
-                      Pay via UPI (Test)
+                      {busyAction === "pay-upi" ? <><span className="spinner" /> Sending...</> : "UPI (Test)"}
                     </button>
                     <button
                       type="button"
                       className="btn btn-sm"
                       data-testid="pay-card-btn"
+                      disabled={Boolean(busyAction)}
                       onClick={() => void handleStartOnlinePayment("card")}
+                      style={{ minHeight: "48px" }}
                     >
-                      Pay via Card (Test)
+                      {busyAction === "pay-card" ? <><span className="spinner" /> Sending...</> : "Card (Test)"}
                     </button>
-                  </>
+                  </div>
                 )}
               </div>
             )}
@@ -373,7 +520,10 @@ export function TableOrdersPanel() {
       <section className="card-compact" style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
         <h2 style={{ fontSize: "16px", fontWeight: 700 }}>Your Table Orders ({orders.length})</h2>
         {loading ? (
-          <p className="meta">Loading orders...</p>
+          <div style={{ display: "flex", flexDirection: "column", gap: "8px" }} aria-busy="true">
+            <div className="skeleton" style={{ height: "64px" }} />
+            <div className="skeleton" style={{ height: "64px" }} />
+          </div>
         ) : orders.length === 0 ? (
           <p className="meta">No orders submitted yet.</p>
         ) : (

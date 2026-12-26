@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { API_PATHS, type WaiterOrderDto } from "@restaurant/shared";
 import { ConnectionStatusBanner } from "@/components/ConnectionStatusBanner";
 import { useRealtime } from "@/lib/realtime/useRealtime";
@@ -11,6 +11,7 @@ export function AdminOrdersCancelPanel() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
 
   const loadOrders = useCallback(async () => {
     setLoading(true);
@@ -30,6 +31,10 @@ export function AdminOrdersCancelPanel() {
     }
   }, []);
 
+  useEffect(() => {
+    void loadOrders();
+  }, [loadOrders]);
+
   const realtimeState = useRealtime({
     actorType: "staff",
     onFetchSnapshot: loadOrders,
@@ -39,25 +44,31 @@ export function AdminOrdersCancelPanel() {
   });
 
   async function handleCancel(order: WaiterOrderDto) {
+    if (cancellingId) return;
+    setCancellingId(order.id);
     setError(null);
     setNotice(null);
-    const reason = reasons[order.id] ?? "";
-    const res = await fetch(`${API_PATHS.ORDERS_GUEST}/${order.id}/cancel`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "fetch",
-      },
-      credentials: "include",
-      body: JSON.stringify({ reason }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setError(data?.error?.message ?? "Cancellation blocked");
-      return;
+    try {
+      const reason = reasons[order.id] ?? "";
+      const res = await fetch(`${API_PATHS.ORDERS_GUEST}/${order.id}/cancel`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        credentials: "include",
+        body: JSON.stringify({ reason }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data?.error?.message ?? "Cancellation blocked");
+        return;
+      }
+      setNotice(`Order #${order.id.slice(0, 8)} cancelled.`);
+      await loadOrders();
+    } finally {
+      setCancellingId(null);
     }
-    setNotice(`Order #${order.id.slice(0, 8)} cancelled.`);
-    await loadOrders();
   }
 
   return (
@@ -112,9 +123,15 @@ export function AdminOrdersCancelPanel() {
                   <button
                     type="button"
                     className="btn btn-danger btn-sm"
+                    disabled={Boolean(cancellingId)}
                     onClick={() => void handleCancel(order)}
+                    style={{ marginLeft: "auto" }}
                   >
-                    Cancel Order (Admin)
+                    {cancellingId === order.id ? (
+                      <><span className="spinner" /> Sending...</>
+                    ) : (
+                      "Cancel Order (Admin)"
+                    )}
                   </button>
                 </div>
               )}

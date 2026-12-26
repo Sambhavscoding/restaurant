@@ -109,7 +109,7 @@ code,
 .mobile-page {
   min-height: 100vh;
   background: var(--bg);
-  padding-bottom: 88px;
+  padding-bottom: 104px;
 }
 
 .mobile-container {
@@ -392,7 +392,12 @@ code,
   font-weight: 600;
   line-height: 20px;
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 0.12s, border-color 0.12s, opacity 0.12s, transform 0.08s ease-out;
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .btn:hover:not(:disabled) {
@@ -534,21 +539,36 @@ code,
 }
 
 .mobile-nav-item {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 3px;
+  min-height: 48px;
   padding: 6px 4px;
   border-radius: 8px;
   font-size: 11px;
   font-weight: 600;
   color: var(--muted);
+  -webkit-tap-highlight-color: transparent;
+  transition: color 0.12s, transform 0.08s ease-out;
+}
+
+.mobile-nav-item:active {
+  transform: scale(0.95);
 }
 
 .mobile-nav-item.active {
   color: var(--primary);
+}
+
+.mobile-nav-indicator {
+  position: absolute;
+  inset: 2px;
+  border-radius: 8px;
   background: var(--primary-soft);
+  z-index: -1;
 }
 
 /* Responsive Breakpoints */
@@ -816,6 +836,196 @@ code,
 
 .pill-updating {
   animation: pulseGlow 0.9s ease-in-out infinite;
+}
+
+/* Touch targets & thumb-zone helpers (Principle 8: Fitts's law) */
+.touch-target {
+  min-height: 48px;
+  min-width: 48px;
+}
+
+/* Hide scrollbars on rubber-band strips */
+.rubber-scroll-strip::-webkit-scrollbar {
+  display: none;
+}
+
+/* Skeleton loading states (Principle 10: Doherty threshold) */
+@keyframes skeletonShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--surface-alt) 25%,
+    var(--surface-subtle) 50%,
+    var(--surface-alt) 75%
+  );
+  background-size: 200% 100%;
+  animation: skeletonShimmer 1.3s ease-in-out infinite;
+  border-radius: 8px;
+}
+
+/* Staff unacknowledged highlight (Principle 7) */
+@keyframes staffAttention {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(186, 26, 26, 0.25);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(186, 26, 26, 0.12);
+  }
+}
+
+.staff-highlight-pending {
+  border-color: var(--accent-border) !important;
+  background: var(--accent-soft) !important;
+}
+
+.staff-highlight-urgent {
+  border-color: var(--warn) !important;
+  background: var(--warn-soft) !important;
+  animation: staffAttention 2.2s ease-in-out infinite;
+}
+
+/* Floating thumb-zone Cart Bar & Bottom Sheet (Principles 2, 4, 6, 8) */
+.floating-cart-bar-wrap {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+  z-index: 38;
+  display: flex;
+  justify-content: center;
+  padding: 0 12px;
+  pointer-events: none;
+}
+
+.floating-cart-bar {
+  pointer-events: auto;
+  width: 100%;
+  max-width: 536px;
+  min-height: 52px;
+  background: var(--primary);
+  color: #ffffff;
+  border: none;
+  border-radius: 14px;
+  padding: 10px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 8px 24px rgba(20, 76, 57, 0.28);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.floating-cart-bar:hover {
+  background: var(--primary-hover);
+}
+
+.sheet-portal {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+}
+
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(20, 20, 18, 0.48);
+  backdrop-filter: blur(2px);
+}
+
+.sheet-panel {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 560px;
+  max-height: 86vh;
+  background: var(--surface);
+  border-top-left-radius: 20px;
+  border-top-right-radius: 20px;
+  border: 1px solid var(--border);
+  border-bottom: none;
+  box-shadow: 0 -10px 32px rgba(20, 20, 18, 0.16);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: env(safe-area-inset-bottom, 12px);
+}
+
+.sheet-handle-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 10px 0 4px;
+  touch-action: none;
+  cursor: grab;
+}
+
+.sheet-handle {
+  width: 40px;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--border);
+}
+
+.sheet-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.sheet-header h2 {
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.sheet-body {
+  padding: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* Reduced motion override: replace movement, wipes, and blur with instant/short fades */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .skeleton {
+    animation: none;
+  }
+
+  .staff-highlight-urgent {
+    animation: none;
+  }
+
+  .sheet-backdrop {
+    backdrop-filter: none;
+  }
 }
 
 

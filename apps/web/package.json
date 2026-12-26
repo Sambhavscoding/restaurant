@@ -12,6 +12,7 @@
   "dependencies": {
     "@restaurant/shared": "*",
     "lucide-react": "^1.92.0",
+    "motion": "^15.0.3",
     "next": "^15.1.6",
     "qrcode": "^1.5.4",
     "react": "^19.0.0",

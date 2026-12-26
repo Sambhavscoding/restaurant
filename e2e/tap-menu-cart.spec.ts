@@ -119,13 +119,16 @@ test.describe("Tap Menu & Cart", () => {
 
       // 5. Add Mutton Biryani (Full) twice and Aloo Biryani once
       await page1.getByTestId(`menu-add-${muttonFullItem.id}`).click();
-      await expect(page1.getByRole("link", { name: "Cart (1)" })).toBeVisible();
-      await page1.getByTestId(`menu-add-${muttonFullItem.id}`).click();
-      await expect(page1.getByRole("link", { name: "Cart (2)" })).toBeVisible();
+      await expect(page1.getByRole("button", { name: "Open cart sheet" })).toContainText("1 item in cart");
+      await page1
+        .getByTestId(`menu-stepper-${muttonFullItem.id}`)
+        .getByRole("button", { name: `Add one more ${muttonFullItem.nameEn}` })
+        .click();
+      await expect(page1.getByRole("button", { name: "Open cart sheet" })).toContainText("2 items in cart");
       await page1.getByTestId(`menu-add-${alooItem.id}`).click();
-      await expect(page1.getByRole("link", { name: "Cart (3)" })).toBeVisible();
+      await expect(page1.getByRole("button", { name: "Open cart sheet" })).toContainText("3 items in cart");
 
-      await page1.getByRole("link", { name: "Cart (3)" }).click();
+      await page1.getByRole("navigation", { name: "Guest Navigation" }).getByRole("link", { name: "Cart" }).click();
       await expect(page1).toHaveURL(/\/table\/cart/);
 
       // Cart items also show allergen status badges and never expose unverified tags

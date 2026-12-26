@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   API_PATHS,
   type BillDto,
@@ -30,43 +30,88 @@ export function WaiterOrdersPanel() {
   const [pickerSearch, setPickerSearch] = useState("");
   const [pickerQtyByItem, setPickerQtyByItem] = useState<Record<string, number>>({});
   const [addingKey, setAddingKey] = useState<string | null>(null);
+  const [busyActionUrl, setBusyActionUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [sessionEnded, setSessionEnded] = useState(false);
+  const sessionEndedRef = useRef(false);
+
+  const endSession = useCallback((message?: string) => {
+    if (sessionEndedRef.current) return;
+    sessionEndedRef.current = true;
+    setSessionEnded(true);
+    setLoading(false);
+    setError(
+      message
+        ? `${message} Please sign in again.`
+        : "Session ended. Please sign in again."
+    );
+  }, []);
 
   const loadData = useCallback(async (silent = false) => {
+    if (sessionEndedRef.current) return;
     if (!silent) setLoading(true);
     try {
-      const [ordRes, reqRes, billRes] = await Promise.all([
-        fetch(API_PATHS.ORDERS_WAITER, { credentials: "include", cache: "no-store" }),
-        fetch(API_PATHS.SERVICE_REQUESTS_STAFF, { credentials: "include", cache: "no-store" }),
-        fetch(API_PATHS.BILLING_WAITER, { credentials: "include", cache: "no-store" }),
-      ]);
+      const ordRes = await fetch(API_PATHS.ORDERS_WAITER, {
+        credentials: "include",
+        cache: "no-store",
+      });
+      if (sessionEndedRef.current) return;
+      if (ordRes.status === 401) {
+        const ordErr = await ordRes.json().catch(() => ({}));
+        endSession(ordErr?.error?.message);
+        return;
+      }
       const ordData = await ordRes.json();
+      if (sessionEndedRef.current) return;
       if (!ordRes.ok) {
         throw new Error(ordData?.error?.message ?? "Waiter sign-in required");
       }
       setOrders(ordData.orders as WaiterOrderDto[]);
+
+      const [reqRes, billRes] = await Promise.all([
+        fetch(API_PATHS.SERVICE_REQUESTS_STAFF, {
+          credentials: "include",
+          cache: "no-store",
+        }),
+        fetch(API_PATHS.BILLING_WAITER, {
+          credentials: "include",
+          cache: "no-store",
+        }),
+      ]);
+      if (sessionEndedRef.current) return;
+      if (reqRes.status === 401 || billRes.status === 401) {
+        endSession();
+        return;
+      }
       if (reqRes.ok) {
         const reqData = await reqRes.json();
+        if (sessionEndedRef.current) return;
         setRequests(reqData.requests as ServiceRequestDto[]);
       }
       if (billRes.ok) {
         const billData = await billRes.json();
+        if (sessionEndedRef.current) return;
         setBills(billData.bills as BillDto[]);
       }
       setError(null);
     } catch (err) {
+      if (sessionEndedRef.current) return;
       if (!silent) setError(err instanceof Error ? err.message : "Failed to load orders");
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && !sessionEndedRef.current) {
+        setLoading(false);
+      }
     }
-  }, []);
+  }, [endSession]);
 
   const realtimeState = useRealtime({
     actorType: "staff",
+    enabled: !sessionEnded,
     onFetchSnapshot: () => loadData(orders.length > 0),
     onEvent: (event) => {
+      if (sessionEndedRef.current) return;
       if (event.type === "menu.availability_changed") {
         const nameEn = String(event.payload.nameEn ?? "Menu item");
         const isAvailable = Boolean(event.payload.isAvailable);
@@ -81,8 +126,18 @@ export function WaiterOrdersPanel() {
   });
 
   useEffect(() => {
+    void loadData(false);
+  }, [loadData]);
+
+  useEffect(() => {
+    if (realtimeState.status === "revoked") {
+      endSession(realtimeState.revokedMessage ?? undefined);
+    }
+  }, [realtimeState.status, realtimeState.revokedMessage, endSession]);
+
+  useEffect(() => {
     function handleVisibilityChange() {
-      if (document.visibilityState === "visible") {
+      if (document.visibilityState === "visible" && !sessionEndedRef.current) {
         void loadData(true);
       }
     }
@@ -178,20 +233,36 @@ export function WaiterOrdersPanel() {
   }
 
   async function postAction(url: string, msg: string) {
+    if (busyActionUrl) return;
+    setBusyActionUrl(url);
     setError(null);
     setNotice(null);
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "X-Requested-With": "fetch" },
-      credentials: "include",
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setError(data?.error?.message ?? "Action failed");
-      return;
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "X-Requested-With": "fetch" },
+        credentials: "include",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data?.error?.message ?? "Action failed");
+        return;
+      }
+      setNotice(msg);
+      await loadData(true);
+    } finally {
+      setBusyActionUrl(null);
     }
-    setNotice(msg);
-    await loadData(true);
+  }
+
+  if (sessionEnded) {
+    return (
+      <div className="card-compact" role="alert" data-testid="waiter-session-ended">
+        <div className="alert alert-error">
+          {error ?? "Session ended. Please sign in again."}
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -303,6 +374,13 @@ export function WaiterOrdersPanel() {
           {requests.map((r) => (
             <div
               key={r.id}
+              className={
+                r.status === "escalated"
+                  ? "staff-highlight-urgent"
+                  : !r.acknowledgedAt
+                    ? "staff-highlight-pending"
+                    : undefined
+              }
               style={{
                 background: r.status === "escalated" ? "var(--warn-soft)" : "var(--bg)",
                 border: `1px solid ${r.status === "escalated" ? "var(--warn)" : "var(--border)"}`,
@@ -327,6 +405,7 @@ export function WaiterOrdersPanel() {
                   <button
                     type="button"
                     className="btn btn-sm"
+                    disabled={Boolean(busyActionUrl)}
                     onClick={() =>
                       void postAction(
                         `${API_PATHS.SERVICE_REQUESTS_STAFF}/${r.id}/acknowledge`,
@@ -334,12 +413,17 @@ export function WaiterOrdersPanel() {
                       )
                     }
                   >
-                    Acknowledge
+                    {busyActionUrl === `${API_PATHS.SERVICE_REQUESTS_STAFF}/${r.id}/acknowledge` ? (
+                      <><span className="spinner" /> Sending...</>
+                    ) : (
+                      "Acknowledge"
+                    )}
                   </button>
                 )}
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
+                  disabled={Boolean(busyActionUrl)}
                   onClick={() =>
                     void postAction(
                       `${API_PATHS.SERVICE_REQUESTS_STAFF}/${r.id}/resolve`,
@@ -347,7 +431,11 @@ export function WaiterOrdersPanel() {
                     )
                   }
                 >
-                  Resolve
+                  {busyActionUrl === `${API_PATHS.SERVICE_REQUESTS_STAFF}/${r.id}/resolve` ? (
+                    <><span className="spinner" /> Sending...</>
+                  ) : (
+                    "Resolve"
+                  )}
                 </button>
               </div>
             </div>

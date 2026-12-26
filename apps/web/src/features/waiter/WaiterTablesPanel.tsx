@@ -56,6 +56,10 @@ export function WaiterTablesPanel() {
   });
 
   useEffect(() => {
+    void loadTables(false);
+  }, [loadTables]);
+
+  useEffect(() => {
     function handleVisibilityChange() {
       if (document.visibilityState === "visible") {
         void loadTables(true);
@@ -108,7 +112,11 @@ export function WaiterTablesPanel() {
       {notice && <div className="alert alert-success">{notice}</div>}
 
       {lockedSessions.length > 0 && (
-        <div className="alert alert-amber" style={{ flexDirection: "column", alignItems: "stretch", gap: "10px" }}>
+        <div
+          className="alert alert-amber staff-highlight-urgent"
+          role="alert"
+          style={{ flexDirection: "column", alignItems: "stretch", gap: "10px" }}
+        >
           <strong>Join Lockout Alerts ({lockedSessions.length})</strong>
           {lockedSessions.map(({ table, activeSession }) => (
             <div

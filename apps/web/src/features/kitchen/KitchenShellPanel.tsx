@@ -66,6 +66,10 @@ export function KitchenShellPanel() {
   });
 
   useEffect(() => {
+    void loadSnapshot();
+  }, [loadSnapshot]);
+
+  useEffect(() => {
     function handleVisibilityChange() {
       if (document.visibilityState === "visible") {
         void loadSnapshot();
@@ -130,6 +134,13 @@ export function KitchenShellPanel() {
               return (
                 <article
                   key={ticket.id}
+                  className={
+                    isCancelled
+                      ? "staff-highlight-urgent"
+                      : ticket.state === "queued"
+                        ? "staff-highlight-pending"
+                        : undefined
+                  }
                   style={{
                     background: isCancelled ? "var(--warn-soft)" : "var(--bg)",
                     border: `1px solid ${isCancelled ? "var(--warn)" : "var(--border)"}`,
@@ -210,31 +221,45 @@ export function KitchenShellPanel() {
                     {ticket.state === "queued" && (
                       <button
                         type="button"
-                        className="btn btn-primary btn-full"
+                        className="btn btn-primary btn-full btn-lg"
                         disabled={busyId === ticket.id || ticket.sessionAllergyHold}
                         onClick={() => void postTicketAction(ticket.id, "start")}
                       >
-                        {ticket.sessionAllergyHold ? "Held (Allergy Check)" : "Start Preparing"}
+                        {busyId === ticket.id ? (
+                          <><span className="spinner" /> Sending...</>
+                        ) : ticket.sessionAllergyHold ? (
+                          "Held (Allergy Check)"
+                        ) : (
+                          "Start Preparing"
+                        )}
                       </button>
                     )}
                     {ticket.state === "preparing" && (
                       <button
                         type="button"
-                        className="btn btn-primary btn-full"
+                        className="btn btn-primary btn-full btn-lg"
                         disabled={busyId === ticket.id}
                         onClick={() => void postTicketAction(ticket.id, "ready")}
                       >
-                        Mark Ready
+                        {busyId === ticket.id ? (
+                          <><span className="spinner" /> Sending...</>
+                        ) : (
+                          "Mark Ready"
+                        )}
                       </button>
                     )}
                     {isCancelled && (
                       <button
                         type="button"
-                        className="btn btn-danger btn-full"
+                        className="btn btn-danger btn-full btn-lg"
                         disabled={busyId === ticket.id}
                         onClick={() => void postTicketAction(ticket.id, "acknowledge-cancel")}
                       >
-                        Acknowledge Cancel
+                        {busyId === ticket.id ? (
+                          <><span className="spinner" /> Sending...</>
+                        ) : (
+                          "Acknowledge Cancel"
+                        )}
                       </button>
                     )}
                   </div>

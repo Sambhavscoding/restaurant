@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   API_PATHS,
   type AuditEventDto,
@@ -19,6 +19,7 @@ export function RecoveryModePanel() {
   const [freshAllergyByOrder, setFreshAllergyByOrder] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [busyUrl, setBusyUrl] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     try {
@@ -44,6 +45,10 @@ export function RecoveryModePanel() {
     }
   }, []);
 
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
   const realtimeState = useRealtime({
     actorType: "staff",
     onFetchSnapshot: loadAll,
@@ -53,27 +58,33 @@ export function RecoveryModePanel() {
   });
 
   async function postJson(url: string, body?: unknown, successMsg?: string) {
+    if (busyUrl) return;
+    setBusyUrl(url);
     setError(null);
     setNotice(null);
-    const res = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "fetch",
-      },
-      credentials: "include",
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setError(data?.error?.message ?? "Operation failed");
-      return;
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        credentials: "include",
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data?.error?.message ?? "Operation failed");
+        return;
+      }
+      if (data.recovery) {
+        setRecovery(data.recovery as RecoveryStatusDto);
+      }
+      if (successMsg) setNotice(successMsg);
+      await loadAll();
+    } finally {
+      setBusyUrl(null);
     }
-    if (data.recovery) {
-      setRecovery(data.recovery as RecoveryStatusDto);
-    }
-    if (successMsg) setNotice(successMsg);
-    await loadAll();
   }
 
   return (
@@ -103,11 +114,16 @@ export function RecoveryModePanel() {
             <button
               type="button"
               className="btn btn-primary"
+              disabled={Boolean(busyUrl)}
               onClick={() =>
                 void postJson(API_PATHS.ADMIN_RECOVERY_START, { notes }, "Entered Recovery mode.")
               }
             >
-              Enter Recovery Mode (Admin)
+              {busyUrl === API_PATHS.ADMIN_RECOVERY_START ? (
+                <><span className="spinner" /> Sending...</>
+              ) : (
+                "Enter Recovery Mode (Admin)"
+              )}
             </button>
           </div>
         ) : (
@@ -119,11 +135,16 @@ export function RecoveryModePanel() {
               <button
                 type="button"
                 className="btn btn-primary"
+                disabled={Boolean(busyUrl)}
                 onClick={() =>
                   void postJson(API_PATHS.ADMIN_RECOVERY_END, {}, "Exited Recovery mode.")
                 }
               >
-                End Recovery Mode (Admin Only)
+                {busyUrl === API_PATHS.ADMIN_RECOVERY_END ? (
+                  <><span className="spinner" /> Sending...</>
+                ) : (
+                  "End Recovery Mode (Admin Only)"
+                )}
               </button>
             </div>
           </div>

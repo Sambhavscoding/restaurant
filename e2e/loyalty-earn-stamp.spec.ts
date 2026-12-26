@@ -134,7 +134,8 @@ test.describe("Loyalty Earn Stamp via Real Paid Bill", () => {
       attachStrictApiWatcher(dinerPage, issues);
       await dinerPage.goto("/table/menu");
       await dinerPage.getByTestId(`menu-add-${muttonFull.id}`).click();
-      await dinerPage.getByRole("link", { name: "Cart (1)" }).click();
+      await expect(dinerPage.getByRole("button", { name: "Open cart sheet" })).toContainText("1 item in cart");
+      await dinerPage.getByRole("navigation", { name: "Guest Navigation" }).getByRole("link", { name: "Cart" }).click();
       await dinerPage.getByRole("button", { name: "Send Order to Waiter" }).click();
       await expect(dinerPage.getByText("Order Submitted (Sent)")).toBeVisible();
 
