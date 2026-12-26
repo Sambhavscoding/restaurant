@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   API_PATHS,
   type AdminAiMetricsResponse,
@@ -72,6 +72,10 @@ export function AdminBillingPanel() {
     }
   }, [reportDate]);
 
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
   useRealtime({
     actorType: "staff",
     onFetchSnapshot: loadAll,
@@ -81,6 +85,7 @@ export function AdminBillingPanel() {
   });
 
   async function handleVerifyCash(bill: BillDto) {
+    if (busyId) return;
     setBusyId(bill.id);
     setError(null);
     setNotice(null);
@@ -111,6 +116,7 @@ export function AdminBillingPanel() {
   }
 
   async function handleMarkCashCollected(bill: BillDto) {
+    if (busyId) return;
     setBusyId(bill.id);
     setError(null);
     setNotice(null);
@@ -136,6 +142,7 @@ export function AdminBillingPanel() {
     attemptId: string,
     simulatedOutcome?: "succeeded" | "failed" | "expired"
   ) {
+    if (busyId) return;
     setBusyId(attemptId);
     setError(null);
     setNotice(null);
@@ -402,7 +409,9 @@ export function AdminBillingPanel() {
       <section className="card" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
           <h2>Table Bills &amp; Settlement ({bills.length})</h2>
-          <span className="pill pill-amber">Test Gateway Controls</span>
+          {isSimulatorActive && (
+            <span className="pill pill-amber">Test Gateway Controls</span>
+          )}
         </div>
         {bills.length === 0 ? (
           <p className="meta">No bills generated yet.</p>
@@ -446,10 +455,14 @@ export function AdminBillingPanel() {
                         type="button"
                         className="btn btn-sm btn-full"
                         data-testid={`admin-mark-cash-collected-${bill.id}`}
-                        disabled={busyId === bill.id || bill.hasPendingOnlineAttempt || bill.totalPaise <= 0}
+                        disabled={Boolean(busyId) || bill.hasPendingOnlineAttempt || bill.totalPaise <= 0}
                         onClick={() => void handleMarkCashCollected(bill)}
                       >
-                        Mark Cash Collected
+                        {busyId === bill.id ? (
+                          <><span className="spinner" /> Sending...</>
+                        ) : (
+                          "Mark Cash Collected"
+                        )}
                       </button>
                     ) : (
                       <span
@@ -464,14 +477,18 @@ export function AdminBillingPanel() {
                       className="btn btn-primary btn-sm btn-full"
                       data-testid={`admin-verify-cash-${bill.id}`}
                       disabled={
-                        busyId === bill.id ||
+                        Boolean(busyId) ||
                         bill.hasPendingOnlineAttempt ||
                         bill.totalPaise <= 0 ||
                         !bill.cashCollectedAt
                       }
                       onClick={() => void handleVerifyCash(bill)}
                     >
-                      Verify Cash Payment
+                      {busyId === bill.id ? (
+                        <><span className="spinner" /> Sending...</>
+                      ) : (
+                        "Verify Cash Payment"
+                      )}
                     </button>
                     {bill.hasPendingOnlineAttempt && (
                       <span className="pill pill-danger">

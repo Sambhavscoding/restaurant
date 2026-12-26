@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { motion, useReducedMotion } from "motion/react";
+import { Bell, BellRing, Check, Plus } from "lucide-react";
 import {
   API_PATHS,
   type AiChatQuickReply,
@@ -11,6 +13,11 @@ import {
   type TableCartDto,
 } from "@restaurant/shared";
 import { ConnectionStatusBanner } from "@/components/ConnectionStatusBanner";
+import {
+  IconMorph,
+  PulseButton,
+  triggerHaptic,
+} from "@/components/motion/primitives";
 import { useRealtime } from "@/lib/realtime/useRealtime";
 
 interface ChatTurn {
@@ -24,6 +31,7 @@ interface ChatTurn {
 }
 
 export function AiChatPanel() {
+  const prefersReduced = useReducedMotion();
   const [language, setLanguage] = useState<SupportedLanguage>("en");
   const [message, setMessage] = useState("");
   const [cart, setCart] = useState<TableCartDto | null>(null);
@@ -31,6 +39,7 @@ export function AiChatPanel() {
   const [confirmedProposalIds, setConfirmedProposalIds] = useState<Set<string>>(() => new Set());
   const [confirmingProposalId, setConfirmingProposalId] = useState<string | null>(null);
   const [callingWaiter, setCallingWaiter] = useState(false);
+  const [waiterConfirmed, setWaiterConfirmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -97,6 +106,9 @@ export function AiChatPanel() {
         setError(data?.error?.message ?? "Could not notify waiter.");
         return;
       }
+      setWaiterConfirmed(true);
+      triggerHaptic(18);
+      setTimeout(() => setWaiterConfirmed(false), 1800);
       setNotice("Waiter notified! They will be right with you.");
     } catch {
       setError("Network error while calling waiter.");
@@ -200,6 +212,7 @@ export function AiChatPanel() {
       }
       setConfirmedProposalIds((prev) => new Set(prev).add(proposal.id));
       setCart(data.cart as TableCartDto);
+      triggerHaptic(18);
       setNotice("Proposed items added to your table cart!");
     } catch {
       setError("Network error while adding proposal to cart.");
@@ -230,15 +243,21 @@ export function AiChatPanel() {
         </select>
 
         <div style={{ display: "flex", gap: "8px" }}>
-          <button
-            type="button"
+          <PulseButton
             className="btn btn-sm"
+            confirmed={waiterConfirmed}
             disabled={callingWaiter}
             onClick={() => void handleCallWaiter()}
+            style={{ minHeight: "44px" }}
           >
-            {callingWaiter ? "Calling Waiter..." : "Call Waiter"}
-          </button>
-          <Link href="/table/cart" className="btn btn-primary btn-sm">
+            <IconMorph iconKey={waiterConfirmed ? "bell-ring" : "bell"}>
+              {waiterConfirmed ? <BellRing size={15} /> : <Bell size={15} />}
+            </IconMorph>
+            <span>
+              {callingWaiter ? "Sending..." : waiterConfirmed ? "Notified" : "Call Waiter"}
+            </span>
+          </PulseButton>
+          <Link href="/table/cart" className="btn btn-primary btn-sm" style={{ minHeight: "44px" }}>
             Cart ({cart?.items.reduce((s, i) => s + i.quantity, 0) ?? 0})
           </Link>
         </div>
@@ -296,8 +315,11 @@ export function AiChatPanel() {
                 confirmingProposalId !== proposal?.id;
 
               return (
-                <div
+                <motion.div
                   key={turn.id}
+                  initial={{ opacity: 0, y: prefersReduced ? 0 : 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: prefersReduced ? 0.1 : 0.18 }}
                   style={{
                     padding: "12px 14px",
                     borderRadius: "10px",
@@ -322,20 +344,33 @@ export function AiChatPanel() {
                           <li key={i}>{line}</li>
                         ))}
                       </ul>
-                      <button
-                        type="button"
+                      <PulseButton
                         className="btn btn-primary btn-sm"
+                        confirmed={isConfirmed}
                         disabled={!canConfirm}
                         onClick={() => void handleConfirmProposal(proposal)}
+                        style={{ minHeight: "48px" }}
                       >
-                        {isConfirmed
-                          ? "Added to Cart"
-                          : confirmingProposalId === proposal.id
-                            ? "Adding..."
-                            : !isLatestTurn || !versionMatches
-                              ? "Superseded"
-                              : "Confirm & Add to Cart"}
-                      </button>
+                        {confirmingProposalId === proposal.id ? (
+                          <><span className="spinner" /> Sending...</>
+                        ) : isConfirmed ? (
+                          <>
+                            <IconMorph iconKey={`prop-ok-${proposal.id}`}>
+                              <Check size={15} />
+                            </IconMorph>
+                            <span>Added to Cart</span>
+                          </>
+                        ) : !isLatestTurn || !versionMatches ? (
+                          "Superseded"
+                        ) : (
+                          <>
+                            <IconMorph iconKey={`prop-plus-${proposal.id}`}>
+                              <Plus size={15} />
+                            </IconMorph>
+                            <span>Confirm &amp; Add to Cart</span>
+                          </>
+                        )}
+                      </PulseButton>
                     </div>
                   )}
                   {turn.quickReplies && turn.quickReplies.length > 0 && isLatestTurn && (
@@ -360,7 +395,7 @@ export function AiChatPanel() {
                       </Link>
                     </div>
                   )}
-                </div>
+                </motion.div>
               );
             })}
           </div>

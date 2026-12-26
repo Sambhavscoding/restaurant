@@ -1,7 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { Check } from "lucide-react";
 import { API_PATHS, type LoyaltyCardDto, type RewardTier } from "@restaurant/shared";
+import {
+  MaskReveal,
+  PulseButton,
+  triggerHaptic,
+} from "@/components/motion/primitives";
 
 export function LoyaltyCardPanel() {
   const [mode, setMode] = useState<"access" | "enroll">("access");
@@ -16,6 +22,7 @@ export function LoyaltyCardPanel() {
   const [billIdForRedeem, setBillIdForRedeem] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
 
   const loadExistingSessionCard = useCallback(async () => {
     try {
@@ -39,118 +46,144 @@ export function LoyaltyCardPanel() {
   }, [loadExistingSessionCard]);
 
   async function handleRequestOtp() {
+    if (busyAction) return;
+    setBusyAction("otp-req");
     setError(null);
     setNotice(null);
-    const res = await fetch(API_PATHS.LOYALTY_OTP_REQUEST, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "fetch",
-      },
-      credentials: "include",
-      body: JSON.stringify({
-        restaurantSlug,
-        phone,
-        email,
-        purpose: mode,
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setError(data?.error?.message ?? "Could not send verification code.");
-      return;
+    try {
+      const res = await fetch(API_PATHS.LOYALTY_OTP_REQUEST, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        credentials: "include",
+        body: JSON.stringify({
+          restaurantSlug,
+          phone,
+          email,
+          purpose: mode,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data?.error?.message ?? "Could not send verification code.");
+        return;
+      }
+      setOtpSent(true);
+      triggerHaptic(16);
+      setNotice("Verification code sent to your email.");
+    } finally {
+      setBusyAction(null);
     }
-    setOtpSent(true);
-    setNotice("Verification code sent to your email.");
   }
 
   async function handleVerifyOtp() {
+    if (busyAction) return;
+    setBusyAction("otp-verify");
     setError(null);
     setNotice(null);
-    const res = await fetch(API_PATHS.LOYALTY_OTP_VERIFY, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "fetch",
-      },
-      credentials: "include",
-      body: JSON.stringify({
-        restaurantSlug,
-        phone,
-        code,
-        purpose: mode,
-        marketingConsent: marketingConsentChecked,
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setError(data?.error?.message ?? "Invalid verification code.");
-      return;
+    try {
+      const res = await fetch(API_PATHS.LOYALTY_OTP_VERIFY, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        credentials: "include",
+        body: JSON.stringify({
+          restaurantSlug,
+          phone,
+          code,
+          purpose: mode,
+          marketingConsent: marketingConsentChecked,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data?.error?.message ?? "Invalid verification code.");
+        return;
+      }
+      const verifiedCard = data.card as LoyaltyCardDto;
+      setCard(verifiedCard);
+      setCardMarketingOptedIn(Boolean(verifiedCard.marketingConsent?.optedIn));
+      setOtpSent(false);
+      setCode("");
+      triggerHaptic([18, 36, 18]);
+      setNotice(mode === "enroll" ? "Loyalty card created!" : "Card unlocked.");
+    } finally {
+      setBusyAction(null);
     }
-    const verifiedCard = data.card as LoyaltyCardDto;
-    setCard(verifiedCard);
-    setCardMarketingOptedIn(Boolean(verifiedCard.marketingConsent?.optedIn));
-    setOtpSent(false);
-    setCode("");
-    setNotice(mode === "enroll" ? "Loyalty card created!" : "Card unlocked.");
   }
 
   async function handleSaveMarketingConsent(nextOptedIn: boolean) {
-    if (!card) return;
+    if (!card || busyAction) return;
+    setBusyAction("marketing");
     setError(null);
     setNotice(null);
-    const res = await fetch(API_PATHS.LOYALTY_MARKETING_CONSENT, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "fetch",
-      },
-      credentials: "include",
-      body: JSON.stringify({ optedIn: nextOptedIn }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setError(data?.error?.message ?? "Could not update marketing preferences.");
-      return;
+    try {
+      const res = await fetch(API_PATHS.LOYALTY_MARKETING_CONSENT, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        credentials: "include",
+        body: JSON.stringify({ optedIn: nextOptedIn }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data?.error?.message ?? "Could not update marketing preferences.");
+        return;
+      }
+      const updatedCard = data.card as LoyaltyCardDto;
+      setCard(updatedCard);
+      setCardMarketingOptedIn(Boolean(updatedCard.marketingConsent?.optedIn));
+      triggerHaptic(16);
+      setNotice(
+        updatedCard.marketingConsent?.optedIn
+          ? "Marketing offers preference saved (opted in)."
+          : "You have opted out of marketing offers."
+      );
+    } finally {
+      setBusyAction(null);
     }
-    const updatedCard = data.card as LoyaltyCardDto;
-    setCard(updatedCard);
-    setCardMarketingOptedIn(Boolean(updatedCard.marketingConsent?.optedIn));
-    setNotice(
-      updatedCard.marketingConsent?.optedIn
-        ? "Marketing offers preference saved (opted in)."
-        : "You have opted out of marketing offers."
-    );
   }
 
   async function handleRedeem(rewardTier: RewardTier) {
-    if (!card) return;
+    if (!card || busyAction) return;
+    setBusyAction(`redeem-${rewardTier}`);
     setError(null);
     setNotice(null);
-    const idempotencyKey =
-      typeof crypto !== "undefined" && "randomUUID" in crypto
-        ? crypto.randomUUID()
-        : `redeem-${rewardTier}-${Date.now()}`;
-    const res = await fetch(API_PATHS.LOYALTY_REDEEM, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "fetch",
-      },
-      credentials: "include",
-      body: JSON.stringify({
-        billId: billIdForRedeem.trim(),
-        rewardTier,
-        idempotencyKey,
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setError(data?.error?.message ?? "Redemption failed.");
-      return;
+    try {
+      const idempotencyKey =
+        typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `redeem-${rewardTier}-${Date.now()}`;
+      const res = await fetch(API_PATHS.LOYALTY_REDEEM, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        credentials: "include",
+        body: JSON.stringify({
+          billId: billIdForRedeem.trim(),
+          rewardTier,
+          idempotencyKey,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data?.error?.message ?? "Redemption failed.");
+        return;
+      }
+      setCard(data.card as LoyaltyCardDto);
+      triggerHaptic([18, 40, 22]);
+      setNotice(`Redeemed ${rewardTier} reward.`);
+    } finally {
+      setBusyAction(null);
     }
-    setCard(data.card as LoyaltyCardDto);
-    setNotice(`Redeemed ${rewardTier} reward.`);
   }
 
   return (
@@ -238,9 +271,17 @@ export function LoyaltyCardPanel() {
             </p>
           </div>
 
-          <button type="button" className="btn btn-primary btn-lg btn-full" onClick={() => void handleRequestOtp()}>
-            Send Email Verification Code
-          </button>
+          <PulseButton
+            className="btn btn-primary btn-lg btn-full"
+            disabled={Boolean(busyAction)}
+            onClick={() => void handleRequestOtp()}
+          >
+            {busyAction === "otp-req" ? (
+              <><span className="spinner" /> Sending...</>
+            ) : (
+              "Send Email Verification Code"
+            )}
+          </PulseButton>
 
           {otpSent && (
             <div style={{ display: "flex", gap: "8px", paddingTop: "8px", borderTop: "1px solid var(--border)" }}>
@@ -251,15 +292,21 @@ export function LoyaltyCardPanel() {
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
                 placeholder="6-digit OTP"
-                style={{ flex: 1, textAlign: "center", fontWeight: 600 }}
+                style={{ flex: 1, minHeight: "48px", textAlign: "center", fontWeight: 600 }}
               />
-              <button type="button" className="btn btn-primary" onClick={() => void handleVerifyOtp()}>
-                Verify Code
-              </button>
+              <PulseButton
+                className="btn btn-primary"
+                disabled={Boolean(busyAction)}
+                onClick={() => void handleVerifyOtp()}
+                style={{ minHeight: "48px" }}
+              >
+                {busyAction === "otp-verify" ? <><span className="spinner" /> Sending...</> : "Verify Code"}
+              </PulseButton>
             </div>
           )}
         </section>
       ) : (
+        <MaskReveal direction="up">
         <section className="card" style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <div>
@@ -284,9 +331,8 @@ export function LoyaltyCardPanel() {
           >
             {Array.from({ length: 10 }).map((_, idx) => {
               const filled = idx < card.stampCount;
-              return (
+              const stampCircle = (
                 <div
-                  key={idx}
                   style={{
                     aspectRatio: "1",
                     borderRadius: "9999px",
@@ -300,8 +346,15 @@ export function LoyaltyCardPanel() {
                     border: `1px solid ${filled ? "var(--primary)" : "var(--border)"}`,
                   }}
                 >
-                  {idx + 1}
+                  {filled ? <Check size={16} /> : idx + 1}
                 </div>
+              );
+              return filled ? (
+                <MaskReveal key={idx} direction="radial" delay={idx * 0.04}>
+                  {stampCircle}
+                </MaskReveal>
+              ) : (
+                <div key={idx}>{stampCircle}</div>
               );
             })}
           </div>
@@ -349,9 +402,11 @@ export function LoyaltyCardPanel() {
               type="button"
               className="btn btn-sm"
               data-testid="loyalty-marketing-save-btn"
+              disabled={Boolean(busyAction)}
               onClick={() => void handleSaveMarketingConsent(cardMarketingOptedIn)}
+              style={{ minHeight: "44px" }}
             >
-              Save Preference
+              {busyAction === "marketing" ? <><span className="spinner" /> Sending...</> : "Save Preference"}
             </button>
           </div>
 
@@ -362,24 +417,25 @@ export function LoyaltyCardPanel() {
               value={billIdForRedeem}
               onChange={(e) => setBillIdForRedeem(e.target.value)}
               placeholder="Bill ID for redemption"
+              style={{ minHeight: "48px" }}
             />
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
-              <button
-                type="button"
+              <PulseButton
                 className="btn btn-sm"
-                disabled={card.stampCount < 5 || !billIdForRedeem.trim()}
+                disabled={card.stampCount < 5 || !billIdForRedeem.trim() || Boolean(busyAction)}
                 onClick={() => void handleRedeem("5_stamp")}
+                style={{ minHeight: "48px" }}
               >
-                Redeem 5-Stamp Reward
-              </button>
-              <button
-                type="button"
+                {busyAction === "redeem-5_stamp" ? <><span className="spinner" /> Sending...</> : "Redeem 5-Stamp Reward"}
+              </PulseButton>
+              <PulseButton
                 className="btn btn-sm"
-                disabled={card.stampCount < 10 || !billIdForRedeem.trim()}
+                disabled={card.stampCount < 10 || !billIdForRedeem.trim() || Boolean(busyAction)}
                 onClick={() => void handleRedeem("10_stamp")}
+                style={{ minHeight: "48px" }}
               >
-                Redeem 10-Stamp Reward
-              </button>
+                {busyAction === "redeem-10_stamp" ? <><span className="spinner" /> Sending...</> : "Redeem 10-Stamp Reward"}
+              </PulseButton>
             </div>
           </div>
 
@@ -408,6 +464,7 @@ export function LoyaltyCardPanel() {
             )}
           </div>
         </section>
+        </MaskReveal>
       )}
     </div>
   );

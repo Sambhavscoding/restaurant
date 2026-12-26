@@ -249,7 +249,11 @@ export function StaffLoginForm() {
             className="btn btn-primary btn-lg btn-full"
             disabled={loading}
           >
-            {loading ? "Sending..." : "Send 6-Digit Code"}
+            {loading ? (
+              <><span className="spinner" /> Sending...</>
+            ) : (
+              "Send 6-Digit Code"
+            )}
           </button>
         </form>
       ) : (
@@ -299,7 +303,11 @@ export function StaffLoginForm() {
               className="btn btn-primary btn-lg btn-full"
               disabled={loading}
             >
-              {loading ? "Verifying..." : "Verify & Sign In"}
+              {loading ? (
+                <><span className="spinner" /> Verifying...</>
+              ) : (
+                "Verify & Sign In"
+              )}
             </button>
             <button
               type="button"

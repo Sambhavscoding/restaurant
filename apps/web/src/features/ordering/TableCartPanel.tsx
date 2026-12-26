@@ -1,7 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { motion, useReducedMotion } from "motion/react";
+import { Bell, BellRing, Check, Minus, Plus } from "lucide-react";
 import {
   API_PATHS,
   type OrderDto,
@@ -10,9 +12,17 @@ import {
 } from "@restaurant/shared";
 import { AllergenStatusBadge } from "@/components/AllergenStatusBadge";
 import { ConnectionStatusBanner } from "@/components/ConnectionStatusBanner";
+import {
+  IconMorph,
+  MaskReveal,
+  PulseButton,
+  SPRING_SNAPPY,
+  triggerHaptic,
+} from "@/components/motion/primitives";
 import { useRealtime } from "@/lib/realtime/useRealtime";
 
 export function TableCartPanel() {
+  const prefersReduced = useReducedMotion();
   const [cart, setCart] = useState<TableCartDto | null>(null);
   const [submittedOrder, setSubmittedOrder] = useState<OrderDto | null>(null);
   const [allergyText, setAllergyText] = useState("");
@@ -24,9 +34,43 @@ export function TableCartPanel() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [callingWaiter, setCallingWaiter] = useState(false);
+  const [waiterConfirmed, setWaiterConfirmed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [updatingItemId, setUpdatingItemId] = useState<string | null>(null);
+  const latestCartRef = useRef<TableCartDto | null>(null);
+  const cartQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingMutationsRef = useRef(0);
+  const lastMutationFailedRef = useRef(false);
+  const [pendingMutations, setPendingMutations] = useState(0);
+
+  const applyServerCart = useCallback((next: TableCartDto, force = false) => {
+    const current = latestCartRef.current;
+    if (!force && current && next.version < current.version) {
+      return;
+    }
+    latestCartRef.current = next;
+    setCart(next);
+  }, []);
+
+  const enqueueCartMutation = useCallback((task: () => Promise<boolean>) => {
+    pendingMutationsRef.current += 1;
+    setPendingMutations(pendingMutationsRef.current);
+    const wrapped = async () => {
+      try {
+        const ok = await task();
+        if (!ok) {
+          lastMutationFailedRef.current = true;
+        }
+      } finally {
+        pendingMutationsRef.current = Math.max(0, pendingMutationsRef.current - 1);
+        setPendingMutations(pendingMutationsRef.current);
+      }
+    };
+    const next = cartQueueRef.current.then(wrapped, wrapped);
+    cartQueueRef.current = next;
+    return next;
+  }, []);
 
   const loadCart = useCallback(async () => {
     setLoading(true);
@@ -41,7 +85,7 @@ export function TableCartPanel() {
         throw new Error(data?.error?.message ?? "Table controller session required.");
       }
       const loadedCart = data.cart as TableCartDto;
-      setCart(loadedCart);
+      applyServerCart(loadedCart);
       return { cartVersion: loadedCart.version };
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load cart");
@@ -99,60 +143,106 @@ export function TableCartPanel() {
         setError(data?.error?.message ?? "Could not notify waiter.");
         return;
       }
+      setWaiterConfirmed(true);
+      triggerHaptic(18);
       setNotice("Waiter notified! They will be right with you.");
+      setTimeout(() => setWaiterConfirmed(false), 1800);
     } finally {
       setCallingWaiter(false);
     }
   }
 
-  async function handleUpdateQty(item: TableCartItemDto, nextQty: number) {
-    if (!cart || updatingItemId) return;
+  async function handleUpdateQty(item: TableCartItemDto, delta: number) {
+    if (!latestCartRef.current) return;
     setUpdatingItemId(item.id);
     setError(null);
-    try {
-      const url = `${API_PATHS.CART_ITEMS}/${item.id}`;
-      const res =
-        nextQty <= 0
-          ? await fetch(url, {
-              method: "DELETE",
-              headers: {
-                "Content-Type": "application/json",
-                "X-Requested-With": "fetch",
-              },
-              credentials: "include",
-              body: JSON.stringify({ expectedVersion: cart.version }),
-            })
-          : await fetch(url, {
-              method: "PATCH",
-              headers: {
-                "Content-Type": "application/json",
-                "X-Requested-With": "fetch",
-              },
-              credentials: "include",
-              body: JSON.stringify({
-                quantity: nextQty,
-                expectedVersion: cart.version,
-              }),
-            });
 
-      const data = await res.json().catch(() => ({}));
-      if (res.status === 409 && data.latestCart) {
-        setCart(data.latestCart as TableCartDto);
-        setError(data?.error?.message ?? "The cart changed. Review it and try again.");
-        return;
+    await enqueueCartMutation(async () => {
+      const baseCart = latestCartRef.current;
+      if (!baseCart) return false;
+      const currentItem = baseCart.items.find((ci) => ci.id === item.id);
+      if (!currentItem) {
+        setUpdatingItemId(null);
+        return true;
       }
-      if (!res.ok) {
-        setError(data?.error?.message ?? "Could not update cart");
-        return;
+      const nextQty = currentItem.quantity + delta;
+
+      // Optimistic update with rollback on error
+      setCart({
+        ...baseCart,
+        items:
+          nextQty <= 0
+            ? baseCart.items.filter((ci) => ci.id !== currentItem.id)
+            : baseCart.items.map((ci) =>
+                ci.id === currentItem.id ? { ...ci, quantity: nextQty } : ci
+              ),
+        subtotalPaise: Math.max(0, baseCart.subtotalPaise + delta * currentItem.unitPricePaise),
+        estimatedTotalPaise: Math.max(
+          0,
+          baseCart.estimatedTotalPaise + delta * currentItem.unitPricePaise
+        ),
+      });
+
+      try {
+        const url = `${API_PATHS.CART_ITEMS}/${currentItem.id}`;
+        const res =
+          nextQty <= 0
+            ? await fetch(url, {
+                method: "DELETE",
+                headers: {
+                  "Content-Type": "application/json",
+                  "X-Requested-With": "fetch",
+                },
+                credentials: "include",
+                body: JSON.stringify({ expectedVersion: baseCart.version }),
+              })
+            : await fetch(url, {
+                method: "PATCH",
+                headers: {
+                  "Content-Type": "application/json",
+                  "X-Requested-With": "fetch",
+                },
+                credentials: "include",
+                body: JSON.stringify({
+                  quantity: nextQty,
+                  expectedVersion: baseCart.version,
+                }),
+              });
+
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 409 && data.latestCart) {
+          applyServerCart(data.latestCart as TableCartDto, true);
+          setError(data?.error?.message ?? "The cart changed. Review it and try again.");
+          return false;
+        }
+        if (!res.ok) {
+          setCart(baseCart);
+          setError(data?.error?.message ?? "Could not update cart");
+          return false;
+        }
+        applyServerCart(data.cart as TableCartDto);
+        return true;
+      } catch {
+        setCart(baseCart);
+        setError("Network error. Cart reverted.");
+        return false;
+      } finally {
+        setUpdatingItemId(null);
       }
-      setCart(data.cart as TableCartDto);
-    } finally {
-      setUpdatingItemId(null);
-    }
+    });
   }
 
   async function handleSubmitOrder() {
-    if (!cart || cart.items.length === 0) return;
+    if (submitting || pendingMutationsRef.current > 0) return;
+    lastMutationFailedRef.current = false;
+    await cartQueueRef.current;
+    if (lastMutationFailedRef.current) {
+      lastMutationFailedRef.current = false;
+      setError("A cart update failed. Please review your updated cart before sending the order.");
+      return;
+    }
+    const currentCart = latestCartRef.current;
+    if (!currentCart || currentCart.items.length === 0) return;
     setError(null);
     setSubmitting(true);
     try {
@@ -164,7 +254,7 @@ export function TableCartPanel() {
         },
         credentials: "include",
         body: JSON.stringify({
-          expectedVersion: cart.version,
+          expectedVersion: currentCart.version,
           idempotencyKey,
           allergyText: allergyText.trim() || undefined,
         }),
@@ -178,8 +268,10 @@ export function TableCartPanel() {
       if (!res.ok) {
         throw new Error(data?.error?.message ?? "Failed to submit order");
       }
+      // Never show success before server confirmation
       setSubmittedOrder(data.order as OrderDto);
       setAllergyText("");
+      triggerHaptic([18, 40, 22]);
       setIdempotencyKey(
         typeof crypto !== "undefined" && "randomUUID" in crypto
           ? crypto.randomUUID()
@@ -195,8 +287,10 @@ export function TableCartPanel() {
 
   if (loading && !cart) {
     return (
-      <div className="card-compact">
-        <p className="meta">Loading cart...</p>
+      <div className="card-compact" style={{ display: "flex", flexDirection: "column", gap: "12px" }} aria-busy="true">
+        <div className="skeleton" style={{ width: "45%", height: "20px" }} />
+        <div className="skeleton" style={{ width: "100%", height: "72px" }} />
+        <div className="skeleton" style={{ width: "100%", height: "48px" }} />
       </div>
     );
   }
@@ -206,14 +300,22 @@ export function TableCartPanel() {
       <ConnectionStatusBanner state={realtimeState} />
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
         {cart ? <span className="pill pill-neutral mono">Cart v{cart.version}</span> : <span />}
-        <button
-          type="button"
-          className="btn btn-sm"
-          disabled={callingWaiter}
-          onClick={() => void handleCallWaiter()}
-        >
-          {callingWaiter ? "Calling..." : "Call Waiter"}
-        </button>
+        {!cart?.allergyHold && (
+          <PulseButton
+            className="btn btn-sm"
+            confirmed={waiterConfirmed}
+            disabled={callingWaiter}
+            onClick={() => void handleCallWaiter()}
+            style={{ minHeight: "44px" }}
+          >
+            <IconMorph iconKey={waiterConfirmed ? "bell-ring" : "bell"}>
+              {waiterConfirmed ? <BellRing size={15} /> : <Bell size={15} />}
+            </IconMorph>
+            <span>
+              {callingWaiter ? "Sending..." : waiterConfirmed ? "Waiter Notified" : "Call Waiter"}
+            </span>
+          </PulseButton>
+        )}
       </div>
 
       {notice && <div className="alert alert-success">{notice}</div>}
@@ -248,20 +350,39 @@ export function TableCartPanel() {
       )}
 
       {submittedOrder && (
-        <div className="card-compact" style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-            <span className="pill pill-green">Order Submitted ({submittedOrder.status})</span>
-            <strong className="mono">₹{(submittedOrder.totalPaise / 100).toFixed(2)}</strong>
-          </div>
-          <p className="meta mono" style={{ fontSize: "12px" }}>
-            Order #{submittedOrder.id.slice(0, 8)}
-          </p>
-          {submittedOrder.allergyHold && (
-            <div className="alert alert-amber" style={{ fontSize: "12px" }}>
-              Held for waiter &amp; kitchen allergy check before preparation starts.
+        <MaskReveal direction="up">
+          <motion.div
+            layoutId={prefersReduced ? undefined : "order-submit-to-status"}
+            transition={SPRING_SNAPPY}
+            className="card-compact"
+            style={{
+              background: "var(--primary-soft)",
+              borderColor: "var(--primary)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "8px",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <span className="pill pill-green">
+                <Check size={13} />
+                Order Submitted ({submittedOrder.status})
+              </span>
+              <strong className="mono">₹{(submittedOrder.totalPaise / 100).toFixed(2)}</strong>
             </div>
-          )}
-        </div>
+            <p className="meta mono" style={{ fontSize: "12px", color: "var(--primary-ink)" }}>
+              Order #{submittedOrder.id.slice(0, 8)}
+            </p>
+            {submittedOrder.allergyHold && (
+              <div className="alert alert-amber" role="alert" style={{ fontSize: "12px" }}>
+                Held for waiter &amp; kitchen allergy check before preparation starts.
+              </div>
+            )}
+            <Link href="/table/orders" className="btn btn-sm" style={{ alignSelf: "flex-start", minHeight: "44px" }}>
+              View Live Order Status
+            </Link>
+          </motion.div>
+        </MaskReveal>
       )}
 
       {cart && (
@@ -315,15 +436,16 @@ export function TableCartPanel() {
                         type="button"
                         data-testid={`cart-dec-${item.menuItemId}`}
                         className="btn btn-sm"
-                        disabled={updatingItemId === item.id}
-                        onClick={() => void handleUpdateQty(item, item.quantity - 1)}
+                        onClick={() => void handleUpdateQty(item, -1)}
+                        style={{ minWidth: "48px", minHeight: "48px", padding: 0 }}
+                        aria-label={`Decrease ${item.nameEn}`}
                       >
-                        -
+                        <Minus size={16} />
                       </button>
                       <strong
                         data-testid={`cart-qty-${item.menuItemId}`}
                         className="mono"
-                        style={{ minWidth: "20px", textAlign: "center" }}
+                        style={{ minWidth: "24px", textAlign: "center" }}
                       >
                         {updatingItemId === item.id ? <span className="spinner" /> : item.quantity}
                       </strong>
@@ -331,10 +453,11 @@ export function TableCartPanel() {
                         type="button"
                         data-testid={`cart-inc-${item.menuItemId}`}
                         className="btn btn-sm"
-                        disabled={updatingItemId === item.id}
-                        onClick={() => void handleUpdateQty(item, item.quantity + 1)}
+                        onClick={() => void handleUpdateQty(item, 1)}
+                        style={{ minWidth: "48px", minHeight: "48px", padding: 0 }}
+                        aria-label={`Increase ${item.nameEn}`}
                       >
-                        +
+                        <Plus size={16} />
                       </button>
                     </div>
                   </div>
@@ -374,14 +497,24 @@ export function TableCartPanel() {
                 Once preparation starts, your order cannot be cancelled.
               </p>
 
-              <button
-                type="button"
-                className="btn btn-primary btn-lg btn-full"
-                disabled={submitting}
-                onClick={() => void handleSubmitOrder()}
+              <motion.div
+                layoutId={prefersReduced || submittedOrder ? undefined : "order-submit-to-status"}
+                transition={SPRING_SNAPPY}
               >
-                {submitting ? "Submitting..." : "Send Order to Waiter"}
-              </button>
+                <PulseButton
+                  className="btn btn-primary btn-lg btn-full"
+                  disabled={submitting || pendingMutations > 0}
+                  onClick={() => void handleSubmitOrder()}
+                >
+                  {submitting ? (
+                    <><span className="spinner" /> Sending...</>
+                  ) : pendingMutations > 0 ? (
+                    <><span className="spinner" /> Updating cart...</>
+                  ) : (
+                    "Send Order to Waiter"
+                  )}
+                </PulseButton>
+              </motion.div>
             </>
           )}
         </div>

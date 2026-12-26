@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
+import { motion, useReducedMotion } from "motion/react";
 import {
   FlaskConical,
   MessageSquare,
@@ -11,6 +12,7 @@ import {
   Tag,
   UtensilsCrossed,
 } from "lucide-react";
+import { SPRING_SNAPPY } from "@/components/motion/primitives";
 
 const GUEST_NAV = [
   { href: "/table/menu", label: "Menu", Icon: UtensilsCrossed },
@@ -30,6 +32,7 @@ export function GuestShell({
   children: ReactNode;
 }) {
   const pathname = usePathname();
+  const prefersReduced = useReducedMotion();
 
   return (
     <div className="mobile-page">
@@ -91,6 +94,14 @@ export function GuestShell({
                 href={href}
                 className={`mobile-nav-item${active ? " active" : ""}`}
               >
+                {active && (
+                  <motion.span
+                    layoutId={prefersReduced ? undefined : "guest-nav-pill"}
+                    className="mobile-nav-indicator"
+                    transition={SPRING_SNAPPY}
+                    aria-hidden="true"
+                  />
+                )}
                 <Icon size={18} />
                 <span>{label}</span>
               </Link>

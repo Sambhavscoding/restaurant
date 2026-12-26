@@ -3,11 +3,13 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { CheckCircle2 } from "lucide-react";
 import {
   API_PATHS,
   type GuestJoinInfoResponse,
   type GuestJoinResponse,
 } from "@restaurant/shared";
+import { MaskReveal, triggerHaptic } from "@/components/motion/primitives";
 
 export function GuestJoinCard() {
   const searchParams = useSearchParams();
@@ -84,6 +86,7 @@ export function GuestJoinCard() {
         throw new Error(data?.error?.message ?? "Unable to join table");
       }
       setJoined(data as GuestJoinResponse);
+      triggerHaptic(22);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Join failed");
       void loadInfo(false);
@@ -94,8 +97,11 @@ export function GuestJoinCard() {
 
   if (loading) {
     return (
-      <article className="auth-card">
-        <p className="meta">Checking table QR...</p>
+      <article className="auth-card" aria-busy="true" aria-label="Checking table QR">
+        <div className="skeleton" style={{ width: "84px", height: "22px", borderRadius: "9999px" }} />
+        <div className="skeleton" style={{ width: "70%", height: "28px" }} />
+        <div className="skeleton" style={{ width: "100%", height: "48px" }} />
+        <div className="skeleton" style={{ width: "100%", height: "48px" }} />
       </article>
     );
   }
@@ -132,27 +138,30 @@ export function GuestJoinCard() {
 
   if (joined) {
     return (
-      <article className="auth-card">
-        <div style={{ display: "flex", flexDirection: "column", gap: "12px", alignItems: "flex-start" }}>
-          <span className="pill pill-green">
-            Controller for Table {joined.guestSession.tableNumber}
-          </span>
-          <h1 style={{ fontSize: "24px", fontWeight: 700, letterSpacing: "-0.3px", lineHeight: "32px" }}>
-            Welcome to {info?.restaurantName ?? "your table"}
-          </h1>
-          <p style={{ fontSize: "14px", color: "var(--muted)", lineHeight: "20px" }}>
-            You are the controlling guest for this table session. Only your device can browse, edit the cart, submit orders, and pay the bill.
-          </p>
-        </div>
-        {joined.primaryDinerChanged && (
-          <div className="alert alert-amber">
-            Primary phone number was updated to your number for this session.
+      <MaskReveal direction="up">
+        <article className="auth-card">
+          <div style={{ display: "flex", flexDirection: "column", gap: "12px", alignItems: "flex-start" }}>
+            <span className="pill pill-green">
+              <CheckCircle2 size={13} />
+              Controller for Table {joined.guestSession.tableNumber}
+            </span>
+            <h1 style={{ fontSize: "24px", fontWeight: 700, letterSpacing: "-0.3px", lineHeight: "32px" }}>
+              Welcome to {info?.restaurantName ?? "your table"}
+            </h1>
+            <p style={{ fontSize: "14px", color: "var(--muted)", lineHeight: "20px" }}>
+              You are the controlling guest for this table session. Only your device can browse, edit the cart, submit orders, and pay the bill.
+            </p>
           </div>
-        )}
-        <Link href="/table/menu" className="btn btn-primary btn-lg btn-full">
-          Browse Menu &amp; Order
-        </Link>
-      </article>
+          {joined.primaryDinerChanged && (
+            <div className="alert alert-amber">
+              Primary phone number was updated to your number for this session.
+            </div>
+          )}
+          <Link href="/table/menu" className="btn btn-primary btn-lg btn-full">
+            Browse Menu &amp; Order
+          </Link>
+        </article>
+      </MaskReveal>
     );
   }
 
@@ -228,7 +237,11 @@ export function GuestJoinCard() {
           </label>
 
           <button type="submit" className="btn btn-primary btn-lg btn-full" disabled={submitting}>
-            {submitting ? "Claiming Control..." : "Join & Control Table"}
+            {submitting ? (
+              <><span className="spinner" /> Sending...</>
+            ) : (
+              "Join & Control Table"
+            )}
           </button>
         </form>
       )}

@@ -9,6 +9,7 @@ export function KitchenAllergensPanel() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const loadKitchenItems = useCallback(async () => {
     setLoading(true);
@@ -41,49 +42,61 @@ export function KitchenAllergensPanel() {
   }, [loadKitchenItems]);
 
   async function handleVerify(itemId: string, verified: boolean) {
+    if (busyKey) return;
+    setBusyKey(`verify:${itemId}`);
     setError(null);
     setNotice(null);
-    const allergenTags = (tagDrafts[itemId] ?? "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
+    try {
+      const allergenTags = (tagDrafts[itemId] ?? "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
 
-    const res = await fetch(`${API_PATHS.KITCHEN_MENU_ITEMS}/${itemId}/allergens`, {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "fetch",
-      },
-      credentials: "include",
-      body: JSON.stringify({ allergenTags, verified }),
-    });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setError(data?.error?.message ?? "Failed to update allergen verification");
-      return;
+      const res = await fetch(`${API_PATHS.KITCHEN_MENU_ITEMS}/${itemId}/allergens`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        credentials: "include",
+        body: JSON.stringify({ allergenTags, verified }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setError(data?.error?.message ?? "Failed to update allergen verification");
+        return;
+      }
+      setNotice(verified ? "Allergen tags verified." : "Marked unverified.");
+      await loadKitchenItems();
+    } finally {
+      setBusyKey(null);
     }
-    setNotice(verified ? "Allergen tags verified." : "Marked unverified.");
-    await loadKitchenItems();
   }
 
   async function handleToggleSoldOut(item: MenuItemDto) {
+    if (busyKey) return;
+    setBusyKey(`avail:${item.id}`);
     setError(null);
     setNotice(null);
-    const res = await fetch(`${API_PATHS.MENU_ITEMS_AVAILABILITY}/${item.id}/availability`, {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "fetch",
-      },
-      credentials: "include",
-      body: JSON.stringify({ isAvailable: !item.isAvailable }),
-    });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setError(data?.error?.message ?? "Failed to toggle availability");
-      return;
+    try {
+      const res = await fetch(`${API_PATHS.MENU_ITEMS_AVAILABILITY}/${item.id}/availability`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        credentials: "include",
+        body: JSON.stringify({ isAvailable: !item.isAvailable }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setError(data?.error?.message ?? "Failed to toggle availability");
+        return;
+      }
+      await loadKitchenItems();
+    } finally {
+      setBusyKey(null);
     }
-    await loadKitchenItems();
   }
 
   return (
@@ -127,9 +140,16 @@ export function KitchenAllergensPanel() {
                   <button
                     type="button"
                     className={`btn btn-sm${!item.isAvailable ? " btn-primary" : ""}`}
+                    disabled={Boolean(busyKey)}
                     onClick={() => void handleToggleSoldOut(item)}
                   >
-                    {item.isAvailable ? "Mark Sold Out" : "Mark Available"}
+                    {busyKey === `avail:${item.id}` ? (
+                      <><span className="spinner" /> Sending...</>
+                    ) : item.isAvailable ? (
+                      "Mark Sold Out"
+                    ) : (
+                      "Mark Available"
+                    )}
                   </button>
                 </div>
 

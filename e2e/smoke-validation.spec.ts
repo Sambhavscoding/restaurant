@@ -254,11 +254,11 @@ test.describe("Smoke Validation (Flows a-j)", () => {
 
       await page.goto("/table/menu");
       await page.getByTestId(`menu-add-${muttonFull.id}`).click();
-      await expect(page.getByRole("link", { name: "Cart (1)" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Open cart sheet" })).toContainText("1 item in cart");
       await page.getByTestId(`menu-add-${alooBiryani.id}`).click();
-      await expect(page.getByRole("link", { name: "Cart (2)" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Open cart sheet" })).toContainText("2 items in cart");
 
-      await page.getByRole("link", { name: "Cart (2)" }).click();
+      await page.getByRole("navigation", { name: "Guest Navigation" }).getByRole("link", { name: "Cart" }).click();
       await expect(page).toHaveURL(/\/table\/cart/);
 
       // Increase Mutton Biryani qty 1 -> 2

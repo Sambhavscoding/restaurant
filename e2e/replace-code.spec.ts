@@ -123,8 +123,24 @@ test.describe("Replace Table Join Code & Clean Guard", () => {
       // 3. Waiter replaces code WITH "Revoke current controller" checked -> old controller revoked, new guest joins with new code
       await t1Card.getByPlaceholder("Emergency replace reason (e.g. code exposed)").fill("Handover to new guest");
       await t1Card.getByLabel("Revoke current controller").check();
-      await t1Card.getByRole("button", { name: "Replace Code" }).click();
-      await expect(waiterPage.locator(".alert-success")).toContainText("Replaced join code for Table T1");
+      await diner1Guard.allowingStatuses([401], async () => {
+        await t1Card.getByRole("button", { name: "Replace Code" }).click();
+        await expect(waiterPage.locator(".alert-success")).toContainText("Replaced join code for Table T1");
+        await expect(diner1Page.getByTestId("guest-session-ended")).toBeVisible();
+      });
+      await expect(diner1Page.getByTestId("diner-bill-section")).toHaveCount(0);
+      await expect(diner1Page.getByText(/Your Table Orders/)).toHaveCount(0);
+
+      const postEndApiRequests: string[] = [];
+      const onPostEndRequest = (req: { url: () => string }) => {
+        if (req.url().includes("/api/")) {
+          postEndApiRequests.push(req.url());
+        }
+      };
+      diner1Page.on("request", onPostEndRequest);
+      await diner1Page.waitForTimeout(11000);
+      diner1Page.off("request", onPostEndRequest);
+      expect(postEndApiRequests).toEqual([]);
 
       const stateAfterReplace2 = await getDbTableState(E2E_FIXTURE.tables.t1.id);
       const newCode2 = stateAfterReplace2!.activeJoinCode!;
