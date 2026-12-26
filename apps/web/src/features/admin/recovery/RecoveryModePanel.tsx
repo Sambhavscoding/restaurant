@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api-fetch";
+
 import { useCallback, useEffect, useState } from "react";
 import {
   API_PATHS,
@@ -24,9 +26,9 @@ export function RecoveryModePanel() {
   const loadAll = useCallback(async () => {
     try {
       const [recRes, audRes, privRes] = await Promise.all([
-        fetch(API_PATHS.ADMIN_RECOVERY, { credentials: "include", cache: "no-store" }),
-        fetch(`${API_PATHS.ADMIN_AUDIT_EVENTS}?limit=25`, { credentials: "include", cache: "no-store" }),
-        fetch(API_PATHS.PRIVACY_NOTICE, { cache: "no-store" }),
+        apiFetch(API_PATHS.ADMIN_RECOVERY, { credentials: "include", cache: "no-store" }),
+        apiFetch(`${API_PATHS.ADMIN_AUDIT_EVENTS}?limit=25`, { credentials: "include", cache: "no-store" }),
+        apiFetch(API_PATHS.PRIVACY_NOTICE, { cache: "no-store" }),
       ]);
       if (recRes.ok) {
         const d = await recRes.json();
@@ -63,7 +65,7 @@ export function RecoveryModePanel() {
     setError(null);
     setNotice(null);
     try {
-      const res = await fetch(url, {
+      const res = await apiFetch(url, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

@@ -1,5 +1,6 @@
 import {
   API_PATHS,
+  WS_CLOSE_CODES,
   type RealtimeEventEnvelope,
   type WsServerMessage,
   type WsTicketResponse,
@@ -277,6 +278,16 @@ export class RealtimeClient {
       if (res.status === 401 || res.status === 403) {
         this.stopFallbackPolling();
         this.clearReconnectTimer();
+        const errBody = (await res.json().catch(() => ({}))) as {
+          error?: { code?: string; message?: string };
+        };
+        if (errBody?.error?.code === "GUEST_SESSION_EXPIRED") {
+          this.setState(
+            "revoked",
+            errBody.error.message || "Your table session has ended."
+          );
+          return;
+        }
         this.setState("revoked", getRevokedMessage(this.actorType));
         return;
       }
@@ -319,7 +330,17 @@ export class RealtimeClient {
 
       if (this.stopped) return;
 
-      if (ev.code === 4001 || ev.code === 4003) {
+      if (ev.code === WS_CLOSE_CODES.BILL_PAID) {
+        this.stopFallbackPolling();
+        this.clearReconnectTimer();
+        this.setState("disconnected", null);
+        return;
+      }
+
+      if (
+        ev.code === WS_CLOSE_CODES.STAFF_UNAUTHORIZED ||
+        ev.code === WS_CLOSE_CODES.GUEST_CONTROL_REVOKED
+      ) {
         this.stopFallbackPolling();
         this.clearReconnectTimer();
         this.setState("revoked", getRevokedMessage(this.actorType, ev.code));

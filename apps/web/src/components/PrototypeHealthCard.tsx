@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api-fetch";
+
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import {
@@ -29,8 +31,8 @@ export function PrototypeHealthCard() {
     setState((prev) => ({ ...prev, loading: true, error: null }));
     try {
       const [healthRes, statusRes] = await Promise.all([
-        fetch(API_PATHS.HEALTH, { cache: "no-store" }),
-        fetch(API_PATHS.PROTOTYPE_STATUS, { cache: "no-store" }),
+        apiFetch(API_PATHS.HEALTH, { cache: "no-store" }),
+        apiFetch(API_PATHS.PROTOTYPE_STATUS, { cache: "no-store" }),
       ]);
 
       if (!healthRes.ok || !statusRes.ok) {

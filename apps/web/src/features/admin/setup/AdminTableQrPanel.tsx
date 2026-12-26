@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api-fetch";
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import QRCode from "qrcode";
@@ -54,7 +56,7 @@ export function AdminTableQrPanel() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(API_PATHS.ADMIN_OUTLET, {
+      const res = await apiFetch(API_PATHS.ADMIN_OUTLET, {
         credentials: "include",
         cache: "no-store",
       });
@@ -140,7 +142,7 @@ export function AdminTableQrPanel() {
 
     setError(null);
     setNotice(null);
-    const res = await fetch(`${API_PATHS.ADMIN_TABLES}/${table.id}/regenerate-qr`, {
+    const res = await apiFetch(`${API_PATHS.ADMIN_TABLES}/${table.id}/regenerate-qr`, {
       method: "POST",
       headers: { "X-Requested-With": "fetch" },
       credentials: "include",

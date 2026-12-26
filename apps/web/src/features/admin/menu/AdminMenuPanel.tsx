@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api-fetch";
+
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   API_PATHS,
@@ -49,7 +51,7 @@ export function AdminMenuPanel() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(API_PATHS.ADMIN_MENU_ITEMS, {
+      const res = await apiFetch(API_PATHS.ADMIN_MENU_ITEMS, {
         credentials: "include",
         cache: "no-store",
       });
@@ -110,7 +112,7 @@ export function AdminMenuPanel() {
     setError(null);
     setNotice(null);
     try {
-      const res = await fetch(API_PATHS.ADMIN_MENU_CATEGORIES, {
+      const res = await apiFetch(API_PATHS.ADMIN_MENU_CATEGORIES, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -170,7 +172,7 @@ export function AdminMenuPanel() {
       const url = editingItemId
         ? `${API_PATHS.ADMIN_MENU_ITEMS}/${editingItemId}`
         : API_PATHS.ADMIN_MENU_ITEMS;
-      const res = await fetch(url, {
+      const res = await apiFetch(url, {
         method: editingItemId ? "PATCH" : "POST",
         headers: {
           "Content-Type": "application/json",
@@ -196,7 +198,7 @@ export function AdminMenuPanel() {
   async function handleToggleSoldOut(item: MenuItemDto) {
     setError(null);
     setNotice(null);
-    const res = await fetch(`${API_PATHS.MENU_ITEMS_AVAILABILITY}/${item.id}/availability`, {
+    const res = await apiFetch(`${API_PATHS.MENU_ITEMS_AVAILABILITY}/${item.id}/availability`, {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",

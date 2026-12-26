@@ -1,13 +1,15 @@
 import type { IncomingMessage, Server as HttpServer } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
-import type {
-  RealtimeEventEnvelope,
-  RealtimeEventType,
-  StaffRole,
-  WsClientMessage,
-  WsServerMessage,
+import {
+  WS_CLOSE_CODES,
+  type RealtimeEventEnvelope,
+  type RealtimeEventType,
+  type StaffRole,
+  type WsClientMessage,
+  type WsServerMessage,
 } from "@restaurant/shared";
+export { WS_CLOSE_CODES };
 import type { AppDependencies } from "../app.js";
 import type { ConsumedWsTicket, WsTicketsService } from "../modules/ws-tickets/ws-tickets.service.js";
 import { logSecurityEvent } from "../security/security-log.js";
@@ -18,12 +20,6 @@ const DEFAULT_RECHECK_INTERVAL_MS = 5 * 60_000;
 const DEFAULT_MAX_CONCURRENT_PER_IP = 20;
 const MAX_TIMEOUT_MS = 2_147_483_647;
 export const WS_MAX_PAYLOAD_BYTES = 4096;
-
-export const WS_CLOSE_CODES = {
-  HEARTBEAT_TIMEOUT: 4000,
-  STAFF_UNAUTHORIZED: 4001,
-  GUEST_CONTROL_REVOKED: 4003,
-} as const;
 
 export interface RealtimeHubOptions {
   allowedOrigin: string;
@@ -804,7 +800,7 @@ export class RealtimeHub {
             ) {
               this.closeClient(
                 client,
-                WS_CLOSE_CODES.GUEST_CONTROL_REVOKED,
+                WS_CLOSE_CODES.BILL_PAID,
                 "Bill paid. Session closed."
               );
             }

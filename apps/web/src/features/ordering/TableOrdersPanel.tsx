@@ -19,6 +19,7 @@ import {
 } from "@/components/motion/primitives";
 import { getWebEnvConfig } from "@/lib/env";
 import { useRealtime } from "@/lib/realtime/useRealtime";
+import { apiFetch, isTimeoutError } from "@/lib/api-fetch";
 
 const REQUEST_LABELS: Array<{ type: ServiceRequestType; label: string }> = [
   { type: "call_waiter", label: "Call Waiter" },
@@ -70,6 +71,8 @@ export function TableOrdersPanel() {
   const [serverPaymentMode, setServerPaymentMode] = useState<PaymentMode | null>(null);
   const [serverEnv, setServerEnv] = useState<string | null>(null);
   const sessionEndedRef = useRef(false);
+  const billPaidRef = useRef(false);
+  const loadAbortRef = useRef<AbortController | null>(null);
   const webPaymentMode = getWebEnvConfig().paymentMode;
   const isSimulatorActive =
     webPaymentMode === "test_only" &&
@@ -79,6 +82,8 @@ export function TableOrdersPanel() {
   const endSession = useCallback((message?: string) => {
     if (sessionEndedRef.current) return;
     sessionEndedRef.current = true;
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = null;
     setSessionEnded(true);
     setLoading(false);
     setError(message ?? "Session ended. Please scan the table QR or ask your waiter for help.");
@@ -86,14 +91,35 @@ export function TableOrdersPanel() {
 
   const loadData = useCallback(async (silent = false) => {
     if (sessionEndedRef.current) return;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     if (!silent) setLoading(true);
     try {
-      const ordRes = await fetch(API_PATHS.ORDERS_GUEST, {
-        credentials: "include",
-        cache: "no-store",
-      });
+      const [ordRes, reqRes, billRes, statusRes] = await Promise.all([
+        apiFetch(API_PATHS.ORDERS_GUEST, {
+          credentials: "include",
+          cache: "no-store",
+          signal: controller.signal,
+        }),
+        apiFetch(API_PATHS.SERVICE_REQUESTS_GUEST, {
+          credentials: "include",
+          cache: "no-store",
+          signal: controller.signal,
+        }),
+        apiFetch(API_PATHS.BILLING_GUEST, {
+          credentials: "include",
+          cache: "no-store",
+          signal: controller.signal,
+        }),
+        apiFetch(API_PATHS.PROTOTYPE_STATUS, {
+          cache: "no-store",
+          signal: controller.signal,
+        }),
+      ]);
       if (sessionEndedRef.current) return;
       if (ordRes.status === 401) {
+        if (billPaidRef.current) return;
         const ordErr = await ordRes.json().catch(() => ({}));
         endSession(ordErr?.error?.message);
         return;
@@ -104,23 +130,11 @@ export function TableOrdersPanel() {
         throw new Error(ordData?.error?.message ?? "Controller session required.");
       }
       setOrders(ordData.orders as OrderDto[]);
-
-      const [reqRes, billRes, statusRes] = await Promise.all([
-        fetch(API_PATHS.SERVICE_REQUESTS_GUEST, {
-          credentials: "include",
-          cache: "no-store",
-        }),
-        fetch(API_PATHS.BILLING_GUEST, {
-          credentials: "include",
-          cache: "no-store",
-        }),
-        fetch(API_PATHS.PROTOTYPE_STATUS, {
-          cache: "no-store",
-        }),
-      ]);
-      if (sessionEndedRef.current) return;
       if (reqRes.status === 401 || billRes.status === 401) {
-        endSession();
+        if (billPaidRef.current) return;
+        const failedRes = reqRes.status === 401 ? reqRes : billRes;
+        const failedErr = await failedRes.json().catch(() => ({}));
+        endSession(failedErr?.error?.message);
         return;
       }
       if (statusRes.ok) {
@@ -138,14 +152,18 @@ export function TableOrdersPanel() {
       if (billRes.ok) {
         const billData = await billRes.json();
         if (sessionEndedRef.current) return;
-        setBill((billData.bill ?? null) as BillDto | null);
+        const loadedBill = (billData.bill ?? null) as BillDto | null;
+        if (loadedBill?.status === "paid") {
+          billPaidRef.current = true;
+        }
+        setBill(loadedBill);
       }
       setError(null);
     } catch (err) {
-      if (sessionEndedRef.current) return;
+      if (sessionEndedRef.current || controller.signal.aborted) return;
       if (!silent) setError(err instanceof Error ? err.message : "Failed to load orders");
     } finally {
-      if (!silent && !sessionEndedRef.current) {
+      if (!sessionEndedRef.current && loadAbortRef.current === controller) {
         setLoading(false);
       }
     }
@@ -158,6 +176,7 @@ export function TableOrdersPanel() {
     onEvent: (event) => {
       if (sessionEndedRef.current) return;
       if (event.type === "bill.paid") {
+        billPaidRef.current = true;
         const paidMethod = (event.payload.paidMethod as BillDto["paidMethod"]) ?? "cash";
         setBill((prev) =>
           prev
@@ -176,7 +195,7 @@ export function TableOrdersPanel() {
   }, [loadData]);
 
   useEffect(() => {
-    if (realtimeState.status === "revoked") {
+    if (realtimeState.status === "revoked" && !billPaidRef.current) {
       endSession(realtimeState.revokedMessage ?? undefined);
     }
   }, [realtimeState.status, realtimeState.revokedMessage, endSession]);
@@ -192,7 +211,7 @@ export function TableOrdersPanel() {
     setError(null);
     setNotice(null);
     try {
-      const res = await fetch(API_PATHS.SERVICE_REQUESTS_GUEST, {
+      const res = await apiFetch(API_PATHS.SERVICE_REQUESTS_GUEST, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -222,17 +241,28 @@ export function TableOrdersPanel() {
     }
   }
 
+  const paymentIdempotencyKeysRef = useRef<Map<string, string>>(new Map());
+
+  function getOrCreatePaymentKey(key: string, prefix: string): string {
+    const existing = paymentIdempotencyKeysRef.current.get(key);
+    if (existing) return existing;
+    const generated =
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    paymentIdempotencyKeysRef.current.set(key, generated);
+    return generated;
+  }
+
   async function handleStartOnlinePayment(method: "upi" | "card") {
     if (!bill || busyAction) return;
     setBusyAction(`pay-${method}`);
     setError(null);
     setNotice(null);
+    const keySlot = `online:${bill.id}:${method}:${bill.totalPaise}`;
     try {
-      const idempotencyKey =
-        typeof crypto !== "undefined" && "randomUUID" in crypto
-          ? crypto.randomUUID()
-          : `pay-${bill.id}-${Date.now()}`;
-      const res = await fetch(API_PATHS.PAYMENTS_ONLINE, {
+      const idempotencyKey = getOrCreatePaymentKey(keySlot, `pay-${bill.id}`);
+      const res = await apiFetch(API_PATHS.PAYMENTS_ONLINE, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -247,11 +277,25 @@ export function TableOrdersPanel() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status >= 400 && res.status < 500) {
+          paymentIdempotencyKeysRef.current.delete(keySlot);
+        }
         setError(data?.error?.message ?? "Could not start online payment");
         return;
       }
+      paymentIdempotencyKeysRef.current.delete(keySlot);
       setNotice(`Test-only ${method.toUpperCase()} payment initiated (pending confirmation).`);
       await loadData(true);
+    } catch (err) {
+      if (isTimeoutError(err)) {
+        // Never claim failure after a timeout until we check bill status on the server.
+        await loadData(true).catch(() => {});
+        setNotice(
+          "Payment request timed out. Checking your bill status — you can safely retry without being double-charged."
+        );
+        return;
+      }
+      setError(err instanceof Error ? err.message : "Could not start online payment");
     } finally {
       setBusyAction(null);
     }
@@ -263,7 +307,7 @@ export function TableOrdersPanel() {
     setError(null);
     setNotice(null);
     try {
-      const res = await fetch(API_PATHS.BILLING_REQUEST, {
+      const res = await apiFetch(API_PATHS.BILLING_REQUEST, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -290,12 +334,10 @@ export function TableOrdersPanel() {
     setBusyAction("pay-cash");
     setError(null);
     setNotice(null);
+    const keySlot = `cash:${bill.id}:${bill.totalPaise}`;
     try {
-      const idempotencyKey =
-        typeof crypto !== "undefined" && "randomUUID" in crypto
-          ? crypto.randomUUID()
-          : `cash-${bill.id}-${Date.now()}`;
-      const res = await fetch(API_PATHS.PAYMENTS_CASH_INTENT, {
+      const idempotencyKey = getOrCreatePaymentKey(keySlot, `cash-${bill.id}`);
+      const res = await apiFetch(API_PATHS.PAYMENTS_CASH_INTENT, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -306,12 +348,25 @@ export function TableOrdersPanel() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status >= 400 && res.status < 500) {
+          paymentIdempotencyKeysRef.current.delete(keySlot);
+        }
         setError(data?.error?.message ?? "Could not select cash payment");
         return;
       }
+      paymentIdempotencyKeysRef.current.delete(keySlot);
       triggerHaptic(16);
       setNotice("Your waiter will come to collect cash.");
       await loadData(true);
+    } catch (err) {
+      if (isTimeoutError(err)) {
+        await loadData(true).catch(() => {});
+        setNotice(
+          "Cash request timed out. Checking your bill status — you can safely retry without duplicating the request."
+        );
+        return;
+      }
+      setError(err instanceof Error ? err.message : "Could not select cash payment");
     } finally {
       setBusyAction(null);
     }
@@ -335,7 +390,21 @@ export function TableOrdersPanel() {
           <strong>Allergy check pending for your table:</strong> Your waiter is confirming with the kitchen before preparation starts.
         </div>
       )}
-      {error && <div className="alert alert-error">{error}</div>}
+      {error && (
+        <div
+          className="alert alert-error"
+          style={{ justifyContent: "space-between", flexWrap: "wrap", alignItems: "center" }}
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => void loadData(true)}
+          >
+            Retry
+          </button>
+        </div>
+      )}
       {notice && <div className="alert alert-success">{notice}</div>}
 
       <section className="card-compact" style={{ display: "flex", flexDirection: "column", gap: "12px" }}>

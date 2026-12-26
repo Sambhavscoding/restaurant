@@ -906,12 +906,20 @@ export interface CreateStaffMemberRequest {
 
 export type PaymentMode = "test_only" | "gateway" | "disabled";
 
+export const WS_CLOSE_CODES = {
+  HEARTBEAT_TIMEOUT: 4000,
+  STAFF_UNAUTHORIZED: 4001,
+  GUEST_CONTROL_REVOKED: 4003,
+  BILL_PAID: 4004,
+} as const;
+
 export interface HealthResponse {
-  status: "ok";
+  status: "ok" | "error";
   service: "restaurant-api";
   timestamp: string;
   uptimeSeconds: number;
-  databaseQueried: false;
+  databaseQueried: boolean;
+  database?: "ok" | "error" | "not_configured";
   prototype: {
     dataMode: "dummy";
     paymentMode: PaymentMode;

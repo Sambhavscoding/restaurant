@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api-fetch";
+
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { API_PATHS, type KitchenTicketDto } from "@restaurant/shared";
@@ -32,7 +34,7 @@ export function KitchenShellPanel() {
 
   const loadSnapshot = useCallback(async () => {
     try {
-      const res = await fetch(API_PATHS.KITCHEN_TICKETS, {
+      const res = await apiFetch(API_PATHS.KITCHEN_TICKETS, {
         credentials: "include",
         cache: "no-store",
       });
@@ -84,7 +86,7 @@ export function KitchenShellPanel() {
     setError(null);
     setNotice(null);
     try {
-      const res = await fetch(`${API_PATHS.KITCHEN_TICKETS}/${ticketId}/${action}`, {
+      const res = await apiFetch(`${API_PATHS.KITCHEN_TICKETS}/${ticketId}/${action}`, {
         method: "POST",
         headers: { "X-Requested-With": "fetch" },
         credentials: "include",

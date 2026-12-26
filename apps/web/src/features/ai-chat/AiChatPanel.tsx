@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api-fetch";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { motion, useReducedMotion } from "motion/react";
@@ -46,7 +48,7 @@ export function AiChatPanel() {
   const sendingRef = useRef(false);
 
   const loadCart = useCallback(async () => {
-    const res = await fetch(API_PATHS.CART_CURRENT, {
+    const res = await apiFetch(API_PATHS.CART_CURRENT, {
       credentials: "include",
       cache: "no-store",
     });
@@ -92,7 +94,7 @@ export function AiChatPanel() {
     setError(null);
     setNotice(null);
     try {
-      const res = await fetch(API_PATHS.SERVICE_REQUESTS_GUEST, {
+      const res = await apiFetch(API_PATHS.SERVICE_REQUESTS_GUEST, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -139,7 +141,7 @@ export function AiChatPanel() {
     }
 
     try {
-      const res = await fetch(API_PATHS.AI_CHAT, {
+      const res = await apiFetch(API_PATHS.AI_CHAT, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -188,7 +190,7 @@ export function AiChatPanel() {
     setError(null);
     setNotice(null);
     try {
-      const res = await fetch(API_PATHS.CART_APPLY_PROPOSAL, {
+      const res = await apiFetch(API_PATHS.CART_APPLY_PROPOSAL, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

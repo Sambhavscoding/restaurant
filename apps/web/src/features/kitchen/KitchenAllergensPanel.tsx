@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api-fetch";
+
 import { useCallback, useEffect, useState } from "react";
 import { API_PATHS, type MenuItemDto } from "@restaurant/shared";
 
@@ -15,7 +17,7 @@ export function KitchenAllergensPanel() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(API_PATHS.KITCHEN_MENU_ITEMS, {
+      const res = await apiFetch(API_PATHS.KITCHEN_MENU_ITEMS, {
         credentials: "include",
         cache: "no-store",
       });
@@ -52,7 +54,7 @@ export function KitchenAllergensPanel() {
         .map((s) => s.trim())
         .filter(Boolean);
 
-      const res = await fetch(`${API_PATHS.KITCHEN_MENU_ITEMS}/${itemId}/allergens`, {
+      const res = await apiFetch(`${API_PATHS.KITCHEN_MENU_ITEMS}/${itemId}/allergens`, {
         method: "PATCH",
         headers: {
           "Content-Type": "application/json",
@@ -79,7 +81,7 @@ export function KitchenAllergensPanel() {
     setError(null);
     setNotice(null);
     try {
-      const res = await fetch(`${API_PATHS.MENU_ITEMS_AVAILABILITY}/${item.id}/availability`, {
+      const res = await apiFetch(`${API_PATHS.MENU_ITEMS_AVAILABILITY}/${item.id}/availability`, {
         method: "PATCH",
         headers: {
           "Content-Type": "application/json",

@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api-fetch";
+
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { API_PATHS, type StaffMemberDto, type StaffRole } from "@restaurant/shared";
 
@@ -15,7 +17,7 @@ export function AdminStaffPanel() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(API_PATHS.STAFF_MEMBERS, {
+      const res = await apiFetch(API_PATHS.STAFF_MEMBERS, {
         credentials: "include",
         cache: "no-store",
       });
@@ -39,7 +41,7 @@ export function AdminStaffPanel() {
     e.preventDefault();
     setError(null);
     try {
-      const res = await fetch(API_PATHS.STAFF_MEMBERS, {
+      const res = await apiFetch(API_PATHS.STAFF_MEMBERS, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -62,7 +64,7 @@ export function AdminStaffPanel() {
 
   async function handleDeactivate(staffId: string) {
     setError(null);
-    const res = await fetch(`${API_PATHS.STAFF_MEMBERS}/${staffId}/deactivate`, {
+    const res = await apiFetch(`${API_PATHS.STAFF_MEMBERS}/${staffId}/deactivate`, {
       method: "POST",
       headers: { "X-Requested-With": "fetch" },
       credentials: "include",

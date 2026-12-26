@@ -126,6 +126,7 @@ export class KitchenService {
 
   private async loadTicketItems(
     client: QueryableClient,
+    restaurantId: string,
     orderIds: string[]
   ): Promise<Map<string, OrderItemDto[]>> {
     const map = new Map<string, OrderItemDto[]>();
@@ -134,9 +135,9 @@ export class KitchenService {
     const res = await client.query<OrderItemRow>(
       `SELECT id, order_id, menu_item_id, item_name_snapshot, unit_price_paise, quantity, notes, gst_rate_bps
        FROM order_items
-       WHERE order_id = ANY($1::uuid[])
+       WHERE restaurant_id = $1 AND order_id = ANY($2::uuid[])
        ORDER BY id ASC`,
-      [orderIds]
+      [restaurantId, orderIds]
     );
 
     for (const row of res.rows) {
@@ -215,6 +216,7 @@ export class KitchenService {
 
       const itemsByOrder = await this.loadTicketItems(
         client,
+        restaurantId,
         res.rows.map((r) => r.order_id)
       );
 
@@ -285,7 +287,7 @@ export class KitchenService {
       row.expected_ready_at = updatedRes.rows[0]!.expected_ready_at;
       row.updated_at = updatedRes.rows[0]!.updated_at;
 
-      const itemsByOrder = await this.loadTicketItems(client, [row.order_id]);
+      const itemsByOrder = await this.loadTicketItems(client, restaurantId, [row.order_id]);
       return mapKitchenTicket(row, itemsByOrder.get(row.order_id) ?? []);
     });
 
@@ -336,7 +338,7 @@ export class KitchenService {
       row.order_status = "Ready";
       row.updated_at = updatedRes.rows[0]!.updated_at;
 
-      const itemsByOrder = await this.loadTicketItems(client, [row.order_id]);
+      const itemsByOrder = await this.loadTicketItems(client, restaurantId, [row.order_id]);
       return mapKitchenTicket(row, itemsByOrder.get(row.order_id) ?? []);
     });
 
@@ -391,7 +393,7 @@ export class KitchenService {
         row.updated_at = updatedRes.rows[0]!.updated_at;
       }
 
-      const itemsByOrder = await this.loadTicketItems(client, [row.order_id]);
+      const itemsByOrder = await this.loadTicketItems(client, restaurantId, [row.order_id]);
       return mapKitchenTicket(row, itemsByOrder.get(row.order_id) ?? []);
     });
 

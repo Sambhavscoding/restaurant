@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   API_PATHS,
   type AdminAiMetricsResponse,
@@ -12,6 +12,7 @@ import {
 } from "@restaurant/shared";
 import { getWebEnvConfig } from "@/lib/env";
 import { useRealtime } from "@/lib/realtime/useRealtime";
+import { apiFetch, isTimeoutError } from "@/lib/api-fetch";
 
 function formatInr(paise: number): string {
   return `₹${(paise / 100).toFixed(2)}`;
@@ -37,14 +38,14 @@ export function AdminBillingPanel() {
   const loadAll = useCallback(async () => {
     try {
       const [billsRes, repRes, pilotRes, aiRes, statusRes] = await Promise.all([
-        fetch(API_PATHS.BILLING_ADMIN, { credentials: "include", cache: "no-store" }),
-        fetch(`${API_PATHS.ADMIN_REPORTS_DAILY}?date=${encodeURIComponent(reportDate)}`, {
+        apiFetch(API_PATHS.BILLING_ADMIN, { credentials: "include", cache: "no-store" }),
+        apiFetch(`${API_PATHS.ADMIN_REPORTS_DAILY}?date=${encodeURIComponent(reportDate)}`, {
           credentials: "include",
           cache: "no-store",
         }),
-        fetch(API_PATHS.ADMIN_REPORTS_PILOT, { credentials: "include", cache: "no-store" }),
-        fetch(API_PATHS.ADMIN_AI_METRICS, { credentials: "include", cache: "no-store" }),
-        fetch(API_PATHS.PROTOTYPE_STATUS, { cache: "no-store" }),
+        apiFetch(API_PATHS.ADMIN_REPORTS_PILOT, { credentials: "include", cache: "no-store" }),
+        apiFetch(API_PATHS.ADMIN_AI_METRICS, { credentials: "include", cache: "no-store" }),
+        apiFetch(API_PATHS.PROTOTYPE_STATUS, { cache: "no-store" }),
       ]);
       if (statusRes.ok) {
         const sData = (await statusRes.json()) as PrototypeStatusResponse;
@@ -84,17 +85,25 @@ export function AdminBillingPanel() {
     },
   });
 
+  const cashVerifyKeysRef = useRef<Map<string, string>>(new Map());
+  const [timedOutVerifyBill, setTimedOutVerifyBill] = useState<BillDto | null>(null);
+
   async function handleVerifyCash(bill: BillDto) {
     if (busyId) return;
     setBusyId(bill.id);
     setError(null);
     setNotice(null);
+    setTimedOutVerifyBill(null);
     try {
-      const idempotencyKey =
-        typeof crypto !== "undefined" && "randomUUID" in crypto
-          ? crypto.randomUUID()
-          : `cash-${bill.id}-${Date.now()}`;
-      const res = await fetch(`${API_PATHS.BILLING_ADMIN}/${bill.id}/pay-cash`, {
+      let idempotencyKey = cashVerifyKeysRef.current.get(bill.id);
+      if (!idempotencyKey) {
+        idempotencyKey =
+          typeof crypto !== "undefined" && "randomUUID" in crypto
+            ? crypto.randomUUID()
+            : `cash-${bill.id}-${Date.now()}`;
+        cashVerifyKeysRef.current.set(bill.id, idempotencyKey);
+      }
+      const res = await apiFetch(`${API_PATHS.BILLING_ADMIN}/${bill.id}/pay-cash`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -105,11 +114,25 @@ export function AdminBillingPanel() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status >= 400 && res.status < 500) {
+          cashVerifyKeysRef.current.delete(bill.id);
+        }
         setError(data?.error?.message ?? "Cash verification failed");
         return;
       }
+      cashVerifyKeysRef.current.delete(bill.id);
       setNotice(`Cash payment verified for Table ${bill.tableNumber ?? bill.tableSessionId.slice(0, 8)}.`);
       await loadAll();
+    } catch (err) {
+      if (isTimeoutError(err)) {
+        await loadAll().catch(() => {});
+        setTimedOutVerifyBill(bill);
+        setNotice(
+          "Verification timed out. Checking bill status — you can safely retry without double-posting."
+        );
+        return;
+      }
+      setError(err instanceof Error ? err.message : "Cash verification failed");
     } finally {
       setBusyId(null);
     }
@@ -121,7 +144,7 @@ export function AdminBillingPanel() {
     setError(null);
     setNotice(null);
     try {
-      const res = await fetch(`${API_PATHS.PAYMENTS_CASH_COLLECTED}/${bill.id}/cash-collected`, {
+      const res = await apiFetch(`${API_PATHS.PAYMENTS_CASH_COLLECTED}/${bill.id}/cash-collected`, {
         method: "POST",
         headers: { "X-Requested-With": "fetch" },
         credentials: "include",
@@ -147,7 +170,7 @@ export function AdminBillingPanel() {
     setError(null);
     setNotice(null);
     try {
-      const res = await fetch(`${API_PATHS.PAYMENTS_RECONCILE}/${attemptId}/reconcile`, {
+      const res = await apiFetch(`${API_PATHS.PAYMENTS_RECONCILE}/${attemptId}/reconcile`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -170,8 +193,35 @@ export function AdminBillingPanel() {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
-      {error && <div className="alert alert-error">{error}</div>}
-      {notice && <div className="alert alert-success">{notice}</div>}
+      {error && (
+        <div
+          className="alert alert-error"
+          style={{ justifyContent: "space-between", flexWrap: "wrap", alignItems: "center" }}
+        >
+          <span>{error}</span>
+          <button type="button" className="btn btn-sm" onClick={() => void loadAll()}>
+            Retry
+          </button>
+        </div>
+      )}
+      {notice && (
+        <div
+          className="alert alert-success"
+          style={{ justifyContent: "space-between", flexWrap: "wrap", alignItems: "center" }}
+        >
+          <span>{notice}</span>
+          {timedOutVerifyBill && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={busyId !== null}
+              onClick={() => void handleVerifyCash(timedOutVerifyBill)}
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      )}
 
       <section className="card" style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>

@@ -33,6 +33,7 @@ import {
   triggerHaptic,
 } from "@/components/motion/primitives";
 import { useRealtime } from "@/lib/realtime/useRealtime";
+import { apiFetch, isTimeoutError } from "@/lib/api-fetch";
 
 type UiLang = "en" | "hi" | "bn";
 
@@ -55,6 +56,7 @@ export function TapMenuPanel() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [notesByItem, setNotesByItem] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
+  const [submitNotice, setSubmitNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [addingItemId, setAddingItemId] = useState<string | null>(null);
   const [confirmedItemId, setConfirmedItemId] = useState<string | null>(null);
@@ -124,7 +126,7 @@ export function TapMenuPanel() {
     if (!hasLoadedMenuOnce.current) setLoading(true);
     setError(null);
     try {
-      const meRes = await fetch(API_PATHS.GUEST_ME, {
+      const meRes = await apiFetch(API_PATHS.GUEST_ME, {
         credentials: "include",
         cache: "no-store",
       });
@@ -139,11 +141,11 @@ export function TapMenuPanel() {
         ? `&excludeAllergens=${encodeURIComponent(excludeAllergens.trim())}`
         : "";
       const [menuRes, cartRes] = await Promise.all([
-        fetch(
+        apiFetch(
           `${API_PATHS.MENU_PUBLIC}?restaurantId=${encodeURIComponent(guest.restaurantId)}${excludeParam}`,
           { credentials: "include", cache: "no-store" }
         ),
-        fetch(API_PATHS.CART_CURRENT, { credentials: "include", cache: "no-store" }),
+        apiFetch(API_PATHS.CART_CURRENT, { credentials: "include", cache: "no-store" }),
       ]);
 
       const menuData = (await menuRes.json()) as PublicMenuResponse;
@@ -224,7 +226,7 @@ export function TapMenuPanel() {
       });
 
       try {
-        const res = await fetch(API_PATHS.CART_ITEMS, {
+        const res = await apiFetch(API_PATHS.CART_ITEMS, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -301,7 +303,7 @@ export function TapMenuPanel() {
         const url = `${API_PATHS.CART_ITEMS}/${currentItem.id}`;
         const res =
           nextQty <= 0
-            ? await fetch(url, {
+            ? await apiFetch(url, {
                 method: "DELETE",
                 headers: {
                   "Content-Type": "application/json",
@@ -310,7 +312,7 @@ export function TapMenuPanel() {
                 credentials: "include",
                 body: JSON.stringify({ expectedVersion: baseCart.version }),
               })
-            : await fetch(url, {
+            : await apiFetch(url, {
                 method: "PATCH",
                 headers: {
                   "Content-Type": "application/json",
@@ -360,9 +362,10 @@ export function TapMenuPanel() {
     const currentCart = latestCartRef.current;
     if (!currentCart || currentCart.items.length === 0) return;
     setError(null);
+    setSubmitNotice(null);
     setSubmittingOrder(true);
     try {
-      const res = await fetch(API_PATHS.CART_SUBMIT, {
+      const res = await apiFetch(API_PATHS.CART_SUBMIT, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -395,6 +398,43 @@ export function TapMenuPanel() {
       );
       await loadAll();
     } catch (err) {
+      if (isTimeoutError(err)) {
+        // Never claim failure after a timeout until we check order status on the server.
+        try {
+          const checkRes = await apiFetch(API_PATHS.ORDERS_GUEST, {
+            credentials: "include",
+          });
+          if (checkRes.ok) {
+            const checkData = (await checkRes.json().catch(() => ({}))) as {
+              orders?: OrderDto[];
+            };
+            const matched = (checkData.orders ?? []).find(
+              (o) =>
+                currentCart.id &&
+                o.cartId === currentCart.id &&
+                o.cartVersion === currentCart.version
+            );
+            if (matched) {
+              setSubmittedOrder(matched);
+              setAllergyText("");
+              setIdempotencyKey(
+                typeof crypto !== "undefined" && "randomUUID" in crypto
+                  ? crypto.randomUUID()
+                  : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+              );
+              await loadAll();
+              return;
+            }
+          }
+        } catch {
+          // Status check itself failed; keep the same idempotencyKey.
+        }
+        setError(null);
+        setSubmitNotice(
+          "Request timed out while checking your order status. Tap Retry to safely check again without creating a duplicate."
+        );
+        return;
+      }
       setError(err instanceof Error ? err.message : "Submit failed");
     } finally {
       setSubmittingOrder(false);
@@ -822,9 +862,39 @@ export function TapMenuPanel() {
           </div>
         )}
 
+        {submitNotice && (
+          <div
+            className="alert alert-success"
+            role="status"
+            style={{ fontSize: "13px", justifyContent: "space-between", flexWrap: "wrap", alignItems: "center" }}
+          >
+            <span>{submitNotice}</span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={submittingOrder}
+              onClick={() => void handleSubmitOrderFromSheet()}
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
         {error && (
-          <div className="alert alert-error" role="alert" style={{ fontSize: "13px" }}>
-            {error}
+          <div
+            className="alert alert-error"
+            role="alert"
+            style={{ fontSize: "13px", justifyContent: "space-between", flexWrap: "wrap", alignItems: "center" }}
+          >
+            <span>{error}</span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={submittingOrder}
+              onClick={() => void handleSubmitOrderFromSheet()}
+            >
+              Retry
+            </button>
           </div>
         )}
 

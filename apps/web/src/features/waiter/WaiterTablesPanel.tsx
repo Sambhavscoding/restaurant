@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api-fetch";
+
 import { useCallback, useEffect, useState } from "react";
 import { API_PATHS, type WaiterTableSummaryDto } from "@restaurant/shared";
 import { ConnectionStatusBanner } from "@/components/ConnectionStatusBanner";
@@ -19,7 +21,7 @@ export function WaiterTablesPanel() {
   const loadTables = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const res = await fetch(API_PATHS.WAITER_TABLES, {
+      const res = await apiFetch(API_PATHS.WAITER_TABLES, {
         credentials: "include",
         cache: "no-store",
       });
@@ -80,7 +82,7 @@ export function WaiterTablesPanel() {
     setError(null);
     setNotice(null);
     try {
-      const res = await fetch(url, {
+      const res = await apiFetch(url, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
