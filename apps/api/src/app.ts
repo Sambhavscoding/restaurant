@@ -208,8 +208,8 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
   app.post(API_PATHS.GUEST_JOIN, rateLimiters.guestJoinIp);
   app.post(API_PATHS.PAYMENTS_WEBHOOK, rateLimiters.paymentsWebhookIp);
 
-  // Health & prototype status (never queries database)
-  app.use(createHealthRouter(config));
+  // Health check (queries database when pool is configured) & prototype status
+  app.use(createHealthRouter(config, deps.pool));
   app.use(createPrototypeRouter(config));
 
   // Staff authentication & provisioning (RO-03)

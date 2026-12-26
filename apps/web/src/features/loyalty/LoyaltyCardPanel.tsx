@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api-fetch";
+
 import { useCallback, useEffect, useState } from "react";
 import { Check } from "lucide-react";
 import { API_PATHS, type LoyaltyCardDto, type RewardTier } from "@restaurant/shared";
@@ -26,7 +28,7 @@ export function LoyaltyCardPanel() {
 
   const loadExistingSessionCard = useCallback(async () => {
     try {
-      const res = await fetch(API_PATHS.LOYALTY_CARD, {
+      const res = await apiFetch(API_PATHS.LOYALTY_CARD, {
         credentials: "include",
         cache: "no-store",
       });
@@ -51,7 +53,7 @@ export function LoyaltyCardPanel() {
     setError(null);
     setNotice(null);
     try {
-      const res = await fetch(API_PATHS.LOYALTY_OTP_REQUEST, {
+      const res = await apiFetch(API_PATHS.LOYALTY_OTP_REQUEST, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -84,7 +86,7 @@ export function LoyaltyCardPanel() {
     setError(null);
     setNotice(null);
     try {
-      const res = await fetch(API_PATHS.LOYALTY_OTP_VERIFY, {
+      const res = await apiFetch(API_PATHS.LOYALTY_OTP_VERIFY, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -122,7 +124,7 @@ export function LoyaltyCardPanel() {
     setError(null);
     setNotice(null);
     try {
-      const res = await fetch(API_PATHS.LOYALTY_MARKETING_CONSENT, {
+      const res = await apiFetch(API_PATHS.LOYALTY_MARKETING_CONSENT, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -160,7 +162,7 @@ export function LoyaltyCardPanel() {
         typeof crypto !== "undefined" && "randomUUID" in crypto
           ? crypto.randomUUID()
           : `redeem-${rewardTier}-${Date.now()}`;
-      const res = await fetch(API_PATHS.LOYALTY_REDEEM, {
+      const res = await apiFetch(API_PATHS.LOYALTY_REDEEM, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

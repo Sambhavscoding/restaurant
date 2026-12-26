@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api-fetch";
+
 import { useCallback, useEffect, useState } from "react";
 import { API_PATHS, type WaiterOrderDto } from "@restaurant/shared";
 import { ConnectionStatusBanner } from "@/components/ConnectionStatusBanner";
@@ -16,7 +18,7 @@ export function AdminOrdersCancelPanel() {
   const loadOrders = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch(API_PATHS.ORDERS_ADMIN, {
+      const res = await apiFetch(API_PATHS.ORDERS_ADMIN, {
         credentials: "include",
         cache: "no-store",
       });
@@ -50,7 +52,7 @@ export function AdminOrdersCancelPanel() {
     setNotice(null);
     try {
       const reason = reasons[order.id] ?? "";
-      const res = await fetch(`${API_PATHS.ORDERS_GUEST}/${order.id}/cancel`, {
+      const res = await apiFetch(`${API_PATHS.ORDERS_GUEST}/${order.id}/cancel`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

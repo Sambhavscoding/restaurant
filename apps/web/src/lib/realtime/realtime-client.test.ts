@@ -175,6 +175,50 @@ test("RealtimeClient buffers events during snapshot, ignores duplicates/stale ve
   client.stop();
 });
 
+test("RealtimeClient treats WS_CLOSE_CODES.BILL_PAID as clean session close without revoked transfer message", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const { WS_CLOSE_CODES } = await import("@restaurant/shared");
+
+  const guestSockets: MockWebSocket[] = [];
+  const guestStates: Array<{ status: string; revokedMessage: string | null }> = [];
+  const guestClient = new RealtimeClient({
+    actorType: "guest",
+    wsUrl: "ws://127.0.0.1:4000",
+    fetchImpl: (async () =>
+      ({
+        ok: true,
+        status: 201,
+        json: async () => ({
+          ticket: "guest-ticket-paid",
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          actorType: "guest",
+        }),
+      }) as Response) as typeof fetch,
+    createWebSocket: () => {
+      const ws = new MockWebSocket();
+      guestSockets.push(ws);
+      return ws;
+    },
+    onEvent: () => {},
+    onFetchSnapshot: async () => ({}),
+    onStateChange: (s) => guestStates.push({ status: s.status, revokedMessage: s.revokedMessage }),
+  });
+
+  guestClient.start();
+  await flushMicrotasks();
+  guestSockets[0]!.open();
+  guestSockets[0]!.triggerClose(WS_CLOSE_CODES.BILL_PAID, "Bill paid. Session closed.");
+  await flushMicrotasks();
+
+  const last = guestStates[guestStates.length - 1]!;
+  assert.equal(last.status, "disconnected");
+  assert.equal(last.revokedMessage, null);
+  t.mock.timers.tick(60_000);
+  await flushMicrotasks();
+  assert.equal(guestSockets.length, 1);
+  guestClient.stop();
+});
+
 test("RealtimeClient stops reconnecting on 4001/4003 auth revocation with actor-specific message", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
 

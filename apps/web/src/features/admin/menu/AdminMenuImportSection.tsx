@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api-fetch";
+
 import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from "react";
 import {
   API_PATHS,
@@ -72,7 +74,7 @@ export function AdminMenuImportSection({
 
   const loadLatestJob = useCallback(async () => {
     try {
-      const res = await fetch(API_PATHS.ADMIN_MENU_IMPORTS, {
+      const res = await apiFetch(API_PATHS.ADMIN_MENU_IMPORTS, {
         credentials: "include",
         cache: "no-store",
       });
@@ -104,7 +106,7 @@ export function AdminMenuImportSection({
 
     const timer = setInterval(async () => {
       try {
-        const res = await fetch(`${API_PATHS.ADMIN_MENU_IMPORTS}/${job.id}`, {
+        const res = await apiFetch(`${API_PATHS.ADMIN_MENU_IMPORTS}/${job.id}`, {
           credentials: "include",
           cache: "no-store",
         });
@@ -314,7 +316,7 @@ export function AdminMenuImportSection({
     try {
       const formData = new FormData();
       formData.append("file", selectedFile);
-      const res = await fetch(API_PATHS.ADMIN_MENU_IMPORTS, {
+      const res = await apiFetch(API_PATHS.ADMIN_MENU_IMPORTS, {
         method: "POST",
         headers: {
           "X-Requested-With": "fetch",
@@ -344,7 +346,7 @@ export function AdminMenuImportSection({
     setError(null);
     setNotice(null);
     try {
-      const res = await fetch(`${API_PATHS.ADMIN_MENU_IMPORTS}/${job.id}/retry`, {
+      const res = await apiFetch(`${API_PATHS.ADMIN_MENU_IMPORTS}/${job.id}/retry`, {
         method: "POST",
         headers: {
           "X-Requested-With": "fetch",
@@ -438,7 +440,7 @@ export function AdminMenuImportSection({
         })),
       };
 
-      const res = await fetch(`${API_PATHS.ADMIN_MENU_IMPORTS}/${job.id}/publish`, {
+      const res = await apiFetch(`${API_PATHS.ADMIN_MENU_IMPORTS}/${job.id}/publish`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

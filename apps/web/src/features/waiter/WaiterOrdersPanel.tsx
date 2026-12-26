@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api-fetch";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   API_PATHS,
@@ -53,7 +55,7 @@ export function WaiterOrdersPanel() {
     if (sessionEndedRef.current) return;
     if (!silent) setLoading(true);
     try {
-      const ordRes = await fetch(API_PATHS.ORDERS_WAITER, {
+      const ordRes = await apiFetch(API_PATHS.ORDERS_WAITER, {
         credentials: "include",
         cache: "no-store",
       });
@@ -71,11 +73,11 @@ export function WaiterOrdersPanel() {
       setOrders(ordData.orders as WaiterOrderDto[]);
 
       const [reqRes, billRes] = await Promise.all([
-        fetch(API_PATHS.SERVICE_REQUESTS_STAFF, {
+        apiFetch(API_PATHS.SERVICE_REQUESTS_STAFF, {
           credentials: "include",
           cache: "no-store",
         }),
-        fetch(API_PATHS.BILLING_WAITER, {
+        apiFetch(API_PATHS.BILLING_WAITER, {
           credentials: "include",
           cache: "no-store",
         }),
@@ -148,7 +150,7 @@ export function WaiterOrdersPanel() {
   const loadMenuForRestaurant = useCallback(async (restaurantId: string) => {
     setMenuLoading(true);
     try {
-      const res = await fetch(
+      const res = await apiFetch(
         `${API_PATHS.MENU_PUBLIC}?restaurantId=${encodeURIComponent(restaurantId)}`,
         { credentials: "include", cache: "no-store" }
       );
@@ -181,7 +183,7 @@ export function WaiterOrdersPanel() {
     setError(null);
     setNotice(null);
     try {
-      const res = await fetch(`${API_PATHS.ORDERS_GUEST}/${orderId}/items`, {
+      const res = await apiFetch(`${API_PATHS.ORDERS_GUEST}/${orderId}/items`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -209,12 +211,12 @@ export function WaiterOrdersPanel() {
     const url = `${API_PATHS.ORDERS_GUEST}/${orderId}/items/${itemId}`;
     const res =
       nextQty <= 0
-        ? await fetch(url, {
+        ? await apiFetch(url, {
             method: "DELETE",
             headers: { "X-Requested-With": "fetch" },
             credentials: "include",
           })
-        : await fetch(url, {
+        : await apiFetch(url, {
             method: "PATCH",
             headers: {
               "Content-Type": "application/json",
@@ -238,7 +240,7 @@ export function WaiterOrdersPanel() {
     setError(null);
     setNotice(null);
     try {
-      const res = await fetch(url, {
+      const res = await apiFetch(url, {
         method: "POST",
         headers: { "X-Requested-With": "fetch" },
         credentials: "include",

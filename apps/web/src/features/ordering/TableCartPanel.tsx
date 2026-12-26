@@ -20,6 +20,7 @@ import {
   triggerHaptic,
 } from "@/components/motion/primitives";
 import { useRealtime } from "@/lib/realtime/useRealtime";
+import { apiFetch, isTimeoutError } from "@/lib/api-fetch";
 
 export function TableCartPanel() {
   const prefersReduced = useReducedMotion();
@@ -76,7 +77,7 @@ export function TableCartPanel() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(API_PATHS.CART_CURRENT, {
+      const res = await apiFetch(API_PATHS.CART_CURRENT, {
         credentials: "include",
         cache: "no-store",
       });
@@ -129,7 +130,7 @@ export function TableCartPanel() {
     setError(null);
     setNotice(null);
     try {
-      const res = await fetch(API_PATHS.SERVICE_REQUESTS_GUEST, {
+      const res = await apiFetch(API_PATHS.SERVICE_REQUESTS_GUEST, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -187,7 +188,7 @@ export function TableCartPanel() {
         const url = `${API_PATHS.CART_ITEMS}/${currentItem.id}`;
         const res =
           nextQty <= 0
-            ? await fetch(url, {
+            ? await apiFetch(url, {
                 method: "DELETE",
                 headers: {
                   "Content-Type": "application/json",
@@ -196,7 +197,7 @@ export function TableCartPanel() {
                 credentials: "include",
                 body: JSON.stringify({ expectedVersion: baseCart.version }),
               })
-            : await fetch(url, {
+            : await apiFetch(url, {
                 method: "PATCH",
                 headers: {
                   "Content-Type": "application/json",
@@ -246,7 +247,7 @@ export function TableCartPanel() {
     setError(null);
     setSubmitting(true);
     try {
-      const res = await fetch(API_PATHS.CART_SUBMIT, {
+      const res = await apiFetch(API_PATHS.CART_SUBMIT, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -279,6 +280,43 @@ export function TableCartPanel() {
       );
       await loadCart();
     } catch (err) {
+      if (isTimeoutError(err)) {
+        // Never claim failure after a timeout until we check order status on the server.
+        try {
+          const checkRes = await apiFetch(API_PATHS.ORDERS_GUEST, {
+            credentials: "include",
+          });
+          if (checkRes.ok) {
+            const checkData = (await checkRes.json().catch(() => ({}))) as {
+              orders?: OrderDto[];
+            };
+            const matched = (checkData.orders ?? []).find(
+              (o) =>
+                currentCart.id &&
+                o.cartId === currentCart.id &&
+                o.cartVersion === currentCart.version
+            );
+            if (matched) {
+              setSubmittedOrder(matched);
+              setAllergyText("");
+              setNotice("Your order was received by the kitchen.");
+              setIdempotencyKey(
+                typeof crypto !== "undefined" && "randomUUID" in crypto
+                  ? crypto.randomUUID()
+                  : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+              );
+              await loadCart();
+              return;
+            }
+          }
+        } catch {
+          // Status check itself failed; keep the same idempotencyKey and do not claim failure.
+        }
+        setNotice(
+          "Request timed out while checking your order status. Tap Submit / Retry to safely check again without creating a duplicate."
+        );
+        return;
+      }
       setError(err instanceof Error ? err.message : "Submit failed");
     } finally {
       setSubmitting(false);
@@ -318,7 +356,24 @@ export function TableCartPanel() {
         )}
       </div>
 
-      {notice && <div className="alert alert-success">{notice}</div>}
+      {notice && (
+        <div
+          className="alert alert-success"
+          style={{ justifyContent: "space-between", flexWrap: "wrap", alignItems: "center" }}
+        >
+          <span>{notice}</span>
+          {notice.includes("Retry") && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={submitting}
+              onClick={() => void handleSubmitOrder()}
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      )}
 
       {cart?.allergyHold && (
         <div

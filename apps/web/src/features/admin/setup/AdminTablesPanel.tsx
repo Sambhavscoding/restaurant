@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api-fetch";
+
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import {
@@ -28,8 +30,8 @@ export function AdminTablesPanel() {
     setError(null);
     try {
       const [outletRes, staffRes] = await Promise.all([
-        fetch(API_PATHS.ADMIN_OUTLET, { credentials: "include", cache: "no-store" }),
-        fetch(API_PATHS.STAFF_MEMBERS, { credentials: "include", cache: "no-store" }),
+        apiFetch(API_PATHS.ADMIN_OUTLET, { credentials: "include", cache: "no-store" }),
+        apiFetch(API_PATHS.STAFF_MEMBERS, { credentials: "include", cache: "no-store" }),
       ]);
       const outletData = await outletRes.json();
       if (!outletRes.ok) {
@@ -65,7 +67,7 @@ export function AdminTablesPanel() {
     setError(null);
     setNotice(null);
     try {
-      const res = await fetch(API_PATHS.ADMIN_OUTLET, {
+      const res = await apiFetch(API_PATHS.ADMIN_OUTLET, {
         method: "PATCH",
         headers: {
           "Content-Type": "application/json",
@@ -93,7 +95,7 @@ export function AdminTablesPanel() {
     setError(null);
     setNotice(null);
     try {
-      const res = await fetch(API_PATHS.ADMIN_TABLES, {
+      const res = await apiFetch(API_PATHS.ADMIN_TABLES, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -119,7 +121,7 @@ export function AdminTablesPanel() {
   async function handleAssignWaiter(tableId: string, waiterId: string) {
     setError(null);
     setNotice(null);
-    const res = await fetch(`${API_PATHS.ADMIN_TABLES}/${tableId}`, {
+    const res = await apiFetch(`${API_PATHS.ADMIN_TABLES}/${tableId}`, {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
@@ -144,7 +146,7 @@ export function AdminTablesPanel() {
 
     setError(null);
     setNotice(null);
-    const res = await fetch(`${API_PATHS.ADMIN_TABLES}/${table.id}/regenerate-qr`, {
+    const res = await apiFetch(`${API_PATHS.ADMIN_TABLES}/${table.id}/regenerate-qr`, {
       method: "POST",
       headers: { "X-Requested-With": "fetch" },
       credentials: "include",
@@ -162,7 +164,7 @@ export function AdminTablesPanel() {
     setError(null);
     setNotice(null);
     const action = table.isActive ? "deactivate" : "reactivate";
-    const res = await fetch(`${API_PATHS.ADMIN_TABLES}/${table.id}/${action}`, {
+    const res = await apiFetch(`${API_PATHS.ADMIN_TABLES}/${table.id}/${action}`, {
       method: "POST",
       headers: { "X-Requested-With": "fetch" },
       credentials: "include",

@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api-fetch";
+
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -38,7 +40,7 @@ export function GuestJoinCard() {
       setError(null);
     }
     try {
-      const res = await fetch(
+      const res = await apiFetch(
         `${API_PATHS.GUEST_JOIN_INFO}?table=${encodeURIComponent(qrToken)}`,
         { credentials: "include", cache: "no-store" }
       );
@@ -68,7 +70,7 @@ export function GuestJoinCard() {
     setError(null);
     setSubmitting(true);
     try {
-      const res = await fetch(API_PATHS.GUEST_JOIN, {
+      const res = await apiFetch(API_PATHS.GUEST_JOIN, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

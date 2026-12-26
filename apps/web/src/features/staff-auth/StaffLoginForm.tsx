@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api-fetch";
+
 import { useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import {
@@ -27,7 +29,7 @@ export function StaffLoginForm() {
     setError(null);
     setMessage(null);
     try {
-      const res = await fetch(API_PATHS.STAFF_AUTH_REQUEST_OTP, {
+      const res = await apiFetch(API_PATHS.STAFF_AUTH_REQUEST_OTP, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -59,7 +61,7 @@ export function StaffLoginForm() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(API_PATHS.STAFF_AUTH_VERIFY_OTP, {
+      const res = await apiFetch(API_PATHS.STAFF_AUTH_VERIFY_OTP, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -82,7 +84,7 @@ export function StaffLoginForm() {
   }
 
   async function handleLogout() {
-    await fetch(API_PATHS.STAFF_AUTH_LOGOUT, {
+    await apiFetch(API_PATHS.STAFF_AUTH_LOGOUT, {
       method: "POST",
       headers: { "X-Requested-With": "fetch" },
       credentials: "include",

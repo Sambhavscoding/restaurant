@@ -133,6 +133,29 @@ export class OrdersService {
     return res.rows;
   }
 
+  private async loadOrderItemsByOrderIds(
+    client: QueryableClient,
+    restaurantId: string,
+    orderIds: string[]
+  ): Promise<Map<string, OrderItemRow[]>> {
+    const map = new Map<string, OrderItemRow[]>();
+    if (orderIds.length === 0) return map;
+
+    const res = await client.query<OrderItemRow & { order_id: string }>(
+      `SELECT id, order_id, menu_item_id, item_name_snapshot, unit_price_paise, quantity, notes, gst_rate_bps
+       FROM order_items
+       WHERE restaurant_id = $1 AND order_id = ANY($2::uuid[])
+       ORDER BY id ASC`,
+      [restaurantId, orderIds]
+    );
+    for (const row of res.rows) {
+      const list = map.get(row.order_id) ?? [];
+      list.push(row);
+      map.set(row.order_id, list);
+    }
+    return map;
+  }
+
   private async recalculateOrderTotals(
     client: QueryableClient,
     orderId: string
@@ -217,11 +240,14 @@ export class OrdersService {
          ORDER BY o.created_at DESC`,
         [tableSessionId]
       );
-      const out: OrderDto[] = [];
-      for (const row of res.rows) {
-        const items = await this.loadOrderItems(client, row.id);
-        const dto = this.mapWaiterOrder(row, items);
-        out.push({
+      const itemsByOrder = await this.loadOrderItemsByOrderIds(
+        client,
+        restaurantId,
+        res.rows.map((r) => r.id)
+      );
+      return res.rows.map((row): OrderDto => {
+        const dto = this.mapWaiterOrder(row, itemsByOrder.get(row.id) ?? []);
+        return {
           id: dto.id,
           restaurantId: dto.restaurantId,
           tableSessionId: dto.tableSessionId,
@@ -235,9 +261,8 @@ export class OrdersService {
           items: dto.items,
           expectedReadyAt: dto.expectedReadyAt ?? null,
           createdAt: dto.createdAt,
-        });
-      }
-      return out;
+        };
+      });
     });
   }
 
@@ -264,12 +289,14 @@ export class OrdersService {
          ORDER BY o.created_at DESC`,
         [role, staffId]
       );
-      const out: WaiterOrderDto[] = [];
-      for (const row of res.rows) {
-        const items = await this.loadOrderItems(client, row.id);
-        out.push(this.mapWaiterOrder(row, items));
-      }
-      return out;
+      const itemsByOrder = await this.loadOrderItemsByOrderIds(
+        client,
+        restaurantId,
+        res.rows.map((r) => r.id)
+      );
+      return res.rows.map((row) =>
+        this.mapWaiterOrder(row, itemsByOrder.get(row.id) ?? [])
+      );
     });
   }
 
