@@ -156,7 +156,9 @@ export function TableOrdersPanel() {
         if (loadedBill?.status === "paid") {
           billPaidRef.current = true;
         }
-        setBill(loadedBill);
+        setBill((prev) =>
+          prev?.status === "paid" && loadedBill?.status !== "paid" ? prev : loadedBill
+        );
       }
       setError(null);
     } catch (err) {
@@ -177,6 +179,8 @@ export function TableOrdersPanel() {
       if (sessionEndedRef.current) return;
       if (event.type === "bill.paid") {
         billPaidRef.current = true;
+        loadAbortRef.current?.abort();
+        loadAbortRef.current = null;
         const paidMethod = (event.payload.paidMethod as BillDto["paidMethod"]) ?? "cash";
         setBill((prev) =>
           prev
