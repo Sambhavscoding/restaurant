@@ -6,6 +6,8 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { API_PATHS, type KitchenTicketDto } from "@restaurant/shared";
 import { ConnectionStatusBanner } from "@/components/ConnectionStatusBanner";
+import { GridCardsSkeleton } from "@/components/Skeletons";
+import { useToast } from "@/components/Toast";
 import { useRealtime } from "@/lib/realtime/useRealtime";
 
 function formatCountdown(expectedReadyAt: string, nowMs: number): { text: string; overdue: boolean } {
@@ -21,7 +23,9 @@ function formatCountdown(expectedReadyAt: string, nowMs: number): { text: string
 }
 
 export function KitchenShellPanel() {
+  const toast = useToast();
   const [tickets, setTickets] = useState<KitchenTicketDto[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -47,6 +51,8 @@ export function KitchenShellPanel() {
       setError(null);
     } catch {
       setError("Network error while loading kitchen queue.");
+    } finally {
+      setLoading(false);
     }
   }, []);
 
@@ -93,9 +99,18 @@ export function KitchenShellPanel() {
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(body?.error?.message ?? "Ticket update failed.");
+        const msg = body?.error?.message ?? "Ticket update failed.";
+        setError(msg);
+        toast.error(msg);
         return;
       }
+      toast.success(
+        action === "start"
+          ? "Ticket started."
+          : action === "ready"
+            ? "Ticket marked ready."
+            : "Cancellation acknowledged."
+      );
       await loadSnapshot();
     } finally {
       setBusyId(null);
@@ -122,7 +137,9 @@ export function KitchenShellPanel() {
 
       <section className="card" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
         <h2>Shared Kitchen Queue ({tickets.length})</h2>
-        {tickets.length === 0 ? (
+        {loading ? (
+          <GridCardsSkeleton count={3} minWidth="290px" label="Loading kitchen queue..." />
+        ) : tickets.length === 0 ? (
           <p className="meta">No active kitchen tickets.</p>
         ) : (
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))", gap: "16px" }}>

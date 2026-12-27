@@ -13,6 +13,7 @@ import { createEmailSender, E2eMemoryEmailSender } from "./email-sender.js";
 import { createApp } from "../app.js";
 import { loadApiConfig } from "../config/env.js";
 import { STAFF_SESSION_COOKIE_NAME } from "../middleware/staff-auth.middleware.js";
+import { resetSecurityLogWriter, setSecurityLogWriter } from "../security/security-log.js";
 
 const SECRET = "test-hmac-secret-32-chars-minimum";
 const REST_ID = "11111111-1111-4111-8111-111111111111";
@@ -428,4 +429,161 @@ test("SEC-08: StaffAuthService.verifyOtp rejects ambiguous email matching multip
       err.statusCode === 400 &&
       err.code === "RESTAURANT_SLUG_REQUIRED"
   );
+});
+
+test("requestOtp hides cooldown and rate limits, logs security events, and sends email asynchronously", async () => {
+  const logs: Array<{ event: string; outcome: string }> = [];
+  setSecurityLogWriter((line) => {
+    const parsed = JSON.parse(line) as { event: string; outcome: string };
+    logs.push({ event: parsed.event, outcome: parsed.outcome });
+  });
+
+  const makeMockPool = (stats: {
+    recent_15m: string;
+    recent_24h: string;
+    ip_15m: string;
+    device_15m: string;
+    seconds_since_last: string | null;
+  }) => ({
+    query: async (sql: string, params?: unknown[]) => {
+      if (sql.includes("lookup_active_staff_for_login")) {
+        if (params?.[0] === "owner@bistro.test") {
+          return {
+            rows: [
+              {
+                restaurant_id: REST_ID,
+                staff_id: ADMIN_ID,
+                email: "owner@bistro.test",
+                display_name: "Owner",
+                role: "admin",
+                is_active: true,
+              },
+            ],
+          };
+        }
+        return { rows: [] };
+      }
+      return { rows: [] };
+    },
+    connect: async () =>
+      ({
+        query: async (sql: string) => {
+          if (sql.includes("FROM otp_challenges") && sql.includes("COUNT(*)")) {
+            return { rows: [stats] };
+          }
+          return { rows: [], rowCount: 0 };
+        },
+        release: () => {},
+      }) as never,
+  });
+
+  try {
+    let sentCount = 0;
+    const emailSender = {
+      sendStaffOtpEmail: async () => {
+        sentCount += 1;
+      },
+    };
+
+    const unknownRes = await new StaffAuthService(
+      makeMockPool({ recent_15m: "0", recent_24h: "0", ip_15m: "0", device_15m: "0", seconds_since_last: null }) as never,
+      emailSender,
+      SECRET
+    ).requestOtp({ email: "nobody@bistro.test", ip: "1.2.3.4", userAgent: "ua" });
+
+    const limitCases: Array<{
+      name: string;
+      outcome: string;
+      stats: { recent_15m: string; recent_24h: string; ip_15m: string; device_15m: string; seconds_since_last: string | null };
+    }> = [
+      {
+        name: "cooldown",
+        outcome: "cooldown",
+        stats: { recent_15m: "1", recent_24h: "1", ip_15m: "1", device_15m: "1", seconds_since_last: "15" },
+      },
+      {
+        name: "15m limit",
+        outcome: "rate_limit_15m",
+        stats: { recent_15m: String(100), recent_24h: "10", ip_15m: "1", device_15m: "1", seconds_since_last: "120" },
+      },
+      {
+        name: "24h limit",
+        outcome: "rate_limit_24h",
+        stats: { recent_15m: "0", recent_24h: String(100), ip_15m: "0", device_15m: "0", seconds_since_last: "120" },
+      },
+      {
+        name: "ip/device limit",
+        outcome: "device_or_ip_limit",
+        stats: { recent_15m: "0", recent_24h: "0", ip_15m: String(100), device_15m: "0", seconds_since_last: null },
+      },
+    ];
+
+    for (const c of limitCases) {
+      logs.length = 0;
+      const res = await new StaffAuthService(makeMockPool(c.stats) as never, emailSender, SECRET).requestOtp({
+        email: "owner@bistro.test",
+        ip: "1.2.3.4",
+        userAgent: "ua",
+      });
+      assert.deepEqual(res, unknownRes, `${c.name} should return identical generic response`);
+      assert.equal(sentCount, 0, `${c.name} must not send email`);
+      assert.ok(
+        logs.some((l) => l.event === "otp_request_unknown_or_limited" && l.outcome === c.outcome),
+        `${c.name} should emit security log with outcome=${c.outcome}`
+      );
+    }
+
+    // Slow email send must not block requestOtp response
+    let resolveEmail!: () => void;
+    const slowSender = {
+      sendStaffOtpEmail: () =>
+        new Promise<void>((resolve) => {
+          resolveEmail = resolve;
+        }),
+    };
+    const slowService = new StaffAuthService(
+      makeMockPool({ recent_15m: "0", recent_24h: "0", ip_15m: "0", device_15m: "0", seconds_since_last: null }) as never,
+      slowSender,
+      SECRET
+    );
+    const slowRes = await slowService.requestOtp({
+      email: "owner@bistro.test",
+      ip: "1.2.3.4",
+      userAgent: "ua",
+    });
+    assert.deepEqual(slowRes, unknownRes);
+    resolveEmail();
+
+    // Failed email send must not fail requestOtp and must log failure
+    logs.length = 0;
+    const origError = console.error;
+    const errLogs: string[] = [];
+    console.error = (...args: unknown[]) => errLogs.push(args.map(String).join(" "));
+    try {
+      const failingService = new StaffAuthService(
+        makeMockPool({ recent_15m: "0", recent_24h: "0", ip_15m: "0", device_15m: "0", seconds_since_last: null }) as never,
+        {
+          sendStaffOtpEmail: async () => {
+            throw new Error("SMTP timeout");
+          },
+        },
+        SECRET
+      );
+      const failRes = await failingService.requestOtp({
+        email: "owner@bistro.test",
+        ip: "1.2.3.4",
+        userAgent: "ua",
+      });
+      assert.deepEqual(failRes, unknownRes);
+      await new Promise((r) => setTimeout(r, 20));
+      assert.ok(errLogs.some((l) => l.includes("SMTP timeout")));
+      assert.ok(
+        logs.some((l) => l.event === "otp_request_unknown_or_limited" && l.outcome === "email_send_failed")
+      );
+    } finally {
+      console.error = origError;
+    }
+  } finally {
+    resetSecurityLogWriter();
+  }
 });

@@ -2,7 +2,7 @@
 
 import { apiFetch } from "@/lib/api-fetch";
 
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import {
   AlertCircle,
@@ -10,6 +10,8 @@ import {
   FlaskConical,
 } from "lucide-react";
 import { API_PATHS, type StaffSessionDto } from "@restaurant/shared";
+
+const RESEND_COOLDOWN_SECONDS = 60;
 
 export function StaffLoginForm() {
   const [step, setStep] = useState<"email" | "otp" | "done">("email");
@@ -19,12 +21,20 @@ export function StaffLoginForm() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [resendSeconds, setResendSeconds] = useState(0);
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
+
+  useEffect(() => {
+    if (resendSeconds <= 0) return;
+    const timer = window.setInterval(() => {
+      setResendSeconds((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resendSeconds > 0]);
 
   const code = digits.join("");
 
-  async function handleRequestOtp(e: FormEvent) {
-    e.preventDefault();
+  async function requestOtpForEmail() {
     setLoading(true);
     setError(null);
     setMessage(null);
@@ -42,14 +52,20 @@ export function StaffLoginForm() {
       if (!res.ok) {
         throw new Error(data?.error?.message ?? "Failed to request code");
       }
-      setMessage(data.message ?? "Code sent to your work email");
+      setMessage(data.message ?? "If an active staff account exists, a one-time code has been sent.");
       setDigits(["", "", "", "", "", ""]);
+      setResendSeconds(RESEND_COOLDOWN_SECONDS);
       setStep("otp");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Request failed");
     } finally {
       setLoading(false);
     }
+  }
+
+  async function handleRequestOtp(e: FormEvent) {
+    e.preventDefault();
+    await requestOtpForEmail();
   }
 
   async function handleVerifyOtp(e: FormEvent) {
@@ -314,9 +330,19 @@ export function StaffLoginForm() {
             <button
               type="button"
               className="btn btn-lg btn-full"
+              onClick={() => void requestOtpForEmail()}
+              disabled={loading || resendSeconds > 0}
+              aria-live="polite"
+            >
+              {resendSeconds > 0 ? `Resend code in ${resendSeconds}s` : "Resend Code"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-lg btn-full"
               onClick={() => {
                 setError(null);
                 setMessage(null);
+                setResendSeconds(0);
                 setStep("email");
               }}
               disabled={loading}

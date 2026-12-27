@@ -628,8 +628,81 @@ export interface VerifyCashPaymentRequest {
   idempotencyKey: string;
 }
 
+export const DEFAULT_RESTAURANT_TIMEZONE = "Asia/Kolkata";
+
+export function normalizeTimezone(timezone?: string | null): string {
+  const candidate = (timezone ?? "").trim();
+  if (!candidate) return DEFAULT_RESTAURANT_TIMEZONE;
+  try {
+    Intl.DateTimeFormat("en-US", { timeZone: candidate });
+    return candidate;
+  } catch {
+    return DEFAULT_RESTAURANT_TIMEZONE;
+  }
+}
+
+export function getLocalDateInTimezone(
+  timezone?: string | null,
+  now: Date = new Date()
+): string {
+  const tz = normalizeTimezone(timezone);
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const year = parts.find((p) => p.type === "year")?.value ?? "1970";
+  const month = parts.find((p) => p.type === "month")?.value ?? "01";
+  const day = parts.find((p) => p.type === "day")?.value ?? "01";
+  return `${year}-${month}-${day}`;
+}
+
+function getTimezoneOffsetMs(utcMs: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).formatToParts(new Date(utcMs));
+  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  const hour = get("hour") === 24 ? 0 : get("hour");
+  const asUtc = Date.UTC(get("year"), get("month") - 1, get("day"), hour, get("minute"), get("second"));
+  return asUtc - utcMs;
+}
+
+function localMidnightToUtc(year: number, month: number, day: number, timeZone: string): Date {
+  const naiveUtcMs = Date.UTC(year, month - 1, day, 0, 0, 0, 0);
+  const firstOffset = getTimezoneOffsetMs(naiveUtcMs, timeZone);
+  const adjustedUtcMs = naiveUtcMs - firstOffset;
+  const secondOffset = getTimezoneOffsetMs(adjustedUtcMs, timeZone);
+  return new Date(naiveUtcMs - secondOffset);
+}
+
+export function getDayBoundsInTimezone(
+  dateIso: string,
+  timezone?: string | null
+): { start: Date; end: Date; timezone: string } {
+  const tz = normalizeTimezone(timezone);
+  const [y, m, d] = dateIso.split("-").map(Number);
+  const start = localMidnightToUtc(y, m, d, tz);
+  const nextDate = new Date(Date.UTC(y, m - 1, d + 1));
+  const end = localMidnightToUtc(
+    nextDate.getUTCFullYear(),
+    nextDate.getUTCMonth() + 1,
+    nextDate.getUTCDate(),
+    tz
+  );
+  return { start, end, timezone: tz };
+}
+
 export interface DailySalesReportDto {
   date: string;
+  timezone?: string;
   paidBillCount: number;
   grossTotalPaise: number;
   byMethod: {
@@ -995,6 +1068,14 @@ export interface MenuImportPublishSummary {
   categoriesCreatedCount: number;
 }
 
+export interface MenuImportReviewDraftItem extends MenuImportDraftItem {
+  priceInput?: string;
+  prepInput?: string;
+  dietaryConfirmed?: boolean;
+  allowNonVegNameOverride?: boolean;
+  targetItemId?: string;
+}
+
 export interface MenuImportJobDto {
   id: string;
   restaurantId: string;
@@ -1015,6 +1096,8 @@ export interface MenuImportJobDto {
   batchesFailed: number;
   batchErrors: MenuImportBatchError[];
   extractedItems: MenuImportDraftItem[];
+  reviewDraftItems?: MenuImportReviewDraftItem[] | null;
+  reviewDraftUpdatedAt?: string | null;
   publishedSummary: MenuImportPublishSummary | null;
   errorMessage: string | null;
   heartbeatAt: string;

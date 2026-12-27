@@ -45,6 +45,11 @@ interface StaffLookupRow {
   is_active: boolean;
 }
 
+const GENERIC_OTP_RESPONSE = {
+  ok: true as const,
+  message: "If an active staff account exists, a one-time code has been sent.",
+};
+
 export class StaffAuthService {
   constructor(
     private readonly pool: Pick<Pool, "connect" | "query">,
@@ -86,10 +91,7 @@ export class StaffAuthService {
         route: "POST /api/auth/staff/request-otp",
         outcome: "unknown_or_inactive",
       });
-      return {
-        ok: true,
-        message: "If an active staff account exists, a one-time code has been sent.",
-      };
+      return { ...GENERIC_OTP_RESPONSE };
     }
 
     const ipHash = hashIdentifier(params.ip || "unknown", this.otpHmacSecret);
@@ -97,117 +99,138 @@ export class StaffAuthService {
     const code = generateSixDigitOtp();
     const codeHmac = hmacOtp(code, staff.staff_id, this.otpHmacSecret);
 
-    await withTenantTransaction(this.pool, staff.restaurant_id, async (client) => {
-      const rateRes = await client.query<{
-        recent_15m: string;
-        recent_24h: string;
-        ip_15m: string;
-        device_15m: string;
-        seconds_since_last: string | null;
-      }>(
-        `SELECT
-           COUNT(*) FILTER (WHERE staff_id = $1 AND created_at > now() - interval '15 minutes') AS recent_15m,
-           COUNT(*) FILTER (WHERE staff_id = $1 AND created_at > now() - interval '24 hours') AS recent_24h,
-           COUNT(*) FILTER (WHERE ip_hash = $2 AND created_at > now() - interval '15 minutes') AS ip_15m,
-           COUNT(*) FILTER (WHERE device_hash = $3 AND created_at > now() - interval '15 minutes') AS device_15m,
-           EXTRACT(EPOCH FROM (now() - MAX(created_at) FILTER (WHERE staff_id = $1))) AS seconds_since_last
-         FROM otp_challenges
-         WHERE purpose = 'staff_login'
-           AND created_at > now() - interval '24 hours'`,
-        [staff.staff_id, ipHash, deviceHash]
-      );
+    const shouldSend = await withTenantTransaction<boolean>(
+      this.pool,
+      staff.restaurant_id,
+      async (client) => {
+        const rateRes = await client.query<{
+          recent_15m: string;
+          recent_24h: string;
+          ip_15m: string;
+          device_15m: string;
+          seconds_since_last: string | null;
+        }>(
+          `SELECT
+             COUNT(*) FILTER (WHERE staff_id = $1 AND created_at > now() - interval '15 minutes') AS recent_15m,
+             COUNT(*) FILTER (WHERE staff_id = $1 AND created_at > now() - interval '24 hours') AS recent_24h,
+             COUNT(*) FILTER (WHERE ip_hash = $2 AND created_at > now() - interval '15 minutes') AS ip_15m,
+             COUNT(*) FILTER (WHERE device_hash = $3 AND created_at > now() - interval '15 minutes') AS device_15m,
+             EXTRACT(EPOCH FROM (now() - MAX(created_at) FILTER (WHERE staff_id = $1))) AS seconds_since_last
+           FROM otp_challenges
+           WHERE purpose = 'staff_login'
+             AND created_at > now() - interval '24 hours'`,
+          [staff.staff_id, ipHash, deviceHash]
+        );
 
-      const stats = rateRes.rows[0];
-      if (stats?.seconds_since_last !== null && Number(stats.seconds_since_last) < OTP_POLICY.RESEND_COOLDOWN_SECONDS) {
-        logSecurityEvent({
-          event: "otp_request_unknown_or_limited",
-          ip: params.ip,
-          actorType: "staff",
-          actorId: staff.staff_id,
-          restaurantId: staff.restaurant_id,
-          route: "POST /api/auth/staff/request-otp",
-          outcome: "cooldown",
-        });
-        throw new AuthServiceError(429, "OTP_COOLDOWN", "Please wait 60 seconds before requesting another code.");
+        const stats = rateRes.rows[0];
+        if (stats?.seconds_since_last !== null && Number(stats.seconds_since_last) < OTP_POLICY.RESEND_COOLDOWN_SECONDS) {
+          logSecurityEvent({
+            event: "otp_request_unknown_or_limited",
+            ip: params.ip,
+            actorType: "staff",
+            actorId: staff.staff_id,
+            restaurantId: staff.restaurant_id,
+            route: "POST /api/auth/staff/request-otp",
+            outcome: "cooldown",
+          });
+          return false;
+        }
+        if (Number(stats?.recent_15m ?? 0) >= OTP_POLICY.MAX_SENDS_15M) {
+          logSecurityEvent({
+            event: "otp_request_unknown_or_limited",
+            ip: params.ip,
+            actorType: "staff",
+            actorId: staff.staff_id,
+            restaurantId: staff.restaurant_id,
+            route: "POST /api/auth/staff/request-otp",
+            outcome: "rate_limit_15m",
+          });
+          return false;
+        }
+        if (Number(stats?.recent_24h ?? 0) >= OTP_POLICY.MAX_SENDS_24H) {
+          logSecurityEvent({
+            event: "otp_request_unknown_or_limited",
+            ip: params.ip,
+            actorType: "staff",
+            actorId: staff.staff_id,
+            restaurantId: staff.restaurant_id,
+            route: "POST /api/auth/staff/request-otp",
+            outcome: "rate_limit_24h",
+          });
+          return false;
+        }
+        if (
+          Number(stats?.ip_15m ?? 0) >= OTP_POLICY.MAX_SENDS_IP_15M ||
+          Number(stats?.device_15m ?? 0) >= OTP_POLICY.MAX_SENDS_DEVICE_15M
+        ) {
+          logSecurityEvent({
+            event: "otp_request_unknown_or_limited",
+            ip: params.ip,
+            actorType: "staff",
+            actorId: staff.staff_id,
+            restaurantId: staff.restaurant_id,
+            route: "POST /api/auth/staff/request-otp",
+            outcome: "device_or_ip_limit",
+          });
+          return false;
+        }
+
+        // New OTP invalidates any previous active challenges
+        await client.query(
+          `UPDATE otp_challenges
+           SET invalidated_at = now()
+           WHERE purpose = 'staff_login'
+             AND staff_id = $1
+             AND consumed_at IS NULL
+             AND invalidated_at IS NULL`,
+          [staff.staff_id]
+        );
+
+        await client.query(
+          `INSERT INTO otp_challenges
+             (restaurant_id, purpose, staff_id, email_normalized, code_hmac, expires_at, ip_hash, device_hash)
+           VALUES ($1, 'staff_login', $2, $3, $4, now() + ($5 || ' minutes')::interval, $6, $7)`,
+          [
+            staff.restaurant_id,
+            staff.staff_id,
+            email,
+            codeHmac,
+            String(OTP_POLICY.EXPIRY_MINUTES),
+            ipHash,
+            deviceHash,
+          ]
+        );
+
+        return true;
       }
-      if (Number(stats?.recent_15m ?? 0) >= OTP_POLICY.MAX_SENDS_15M) {
-        logSecurityEvent({
-          event: "otp_request_unknown_or_limited",
-          ip: params.ip,
-          actorType: "staff",
-          actorId: staff.staff_id,
-          restaurantId: staff.restaurant_id,
-          route: "POST /api/auth/staff/request-otp",
-          outcome: "rate_limit_15m",
+    );
+
+    if (shouldSend) {
+      void this.emailSender
+        .sendStaffOtpEmail({
+          to: staff.email,
+          displayName: staff.display_name,
+          code,
+          expiresMinutes: OTP_POLICY.EXPIRY_MINUTES,
+        })
+        .catch((err) => {
+          console.error(
+            "[staff-auth] Failed to send OTP email:",
+            err instanceof Error ? err.message : "unknown_error"
+          );
+          logSecurityEvent({
+            event: "otp_request_unknown_or_limited",
+            ip: params.ip,
+            actorType: "staff",
+            actorId: staff.staff_id,
+            restaurantId: staff.restaurant_id,
+            route: "POST /api/auth/staff/request-otp",
+            outcome: "email_send_failed",
+          });
         });
-        throw new AuthServiceError(429, "OTP_RATE_LIMIT", "Too many OTP requests; try again later.");
-      }
-      if (Number(stats?.recent_24h ?? 0) >= OTP_POLICY.MAX_SENDS_24H) {
-        logSecurityEvent({
-          event: "otp_request_unknown_or_limited",
-          ip: params.ip,
-          actorType: "staff",
-          actorId: staff.staff_id,
-          restaurantId: staff.restaurant_id,
-          route: "POST /api/auth/staff/request-otp",
-          outcome: "rate_limit_24h",
-        });
-        throw new AuthServiceError(429, "OTP_DAILY_LIMIT", "Daily OTP limit reached for this account.");
-      }
-      if (
-        Number(stats?.ip_15m ?? 0) >= OTP_POLICY.MAX_SENDS_IP_15M ||
-        Number(stats?.device_15m ?? 0) >= OTP_POLICY.MAX_SENDS_DEVICE_15M
-      ) {
-        logSecurityEvent({
-          event: "otp_request_unknown_or_limited",
-          ip: params.ip,
-          actorType: "staff",
-          actorId: staff.staff_id,
-          restaurantId: staff.restaurant_id,
-          route: "POST /api/auth/staff/request-otp",
-          outcome: "device_or_ip_limit",
-        });
-        throw new AuthServiceError(429, "OTP_DEVICE_LIMIT", "Too many OTP requests from this device or network.");
-      }
+    }
 
-      // New OTP invalidates any previous active challenges
-      await client.query(
-        `UPDATE otp_challenges
-         SET invalidated_at = now()
-         WHERE purpose = 'staff_login'
-           AND staff_id = $1
-           AND consumed_at IS NULL
-           AND invalidated_at IS NULL`,
-        [staff.staff_id]
-      );
-
-      await client.query(
-        `INSERT INTO otp_challenges
-           (restaurant_id, purpose, staff_id, email_normalized, code_hmac, expires_at, ip_hash, device_hash)
-         VALUES ($1, 'staff_login', $2, $3, $4, now() + ($5 || ' minutes')::interval, $6, $7)`,
-        [
-          staff.restaurant_id,
-          staff.staff_id,
-          email,
-          codeHmac,
-          String(OTP_POLICY.EXPIRY_MINUTES),
-          ipHash,
-          deviceHash,
-        ]
-      );
-    });
-
-    await this.emailSender.sendStaffOtpEmail({
-      to: staff.email,
-      displayName: staff.display_name,
-      code,
-      expiresMinutes: OTP_POLICY.EXPIRY_MINUTES,
-    });
-
-    return {
-      ok: true,
-      message: "If an active staff account exists, a one-time code has been sent.",
-    };
+    return { ...GENERIC_OTP_RESPONSE };
   }
 
   async verifyOtp(params: {

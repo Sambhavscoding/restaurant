@@ -4,6 +4,7 @@ import type { Pool } from "pg";
 import {
   API_PATHS,
   type ApiErrorResponse,
+  type MenuImportReviewDraftItem,
   type PublishMenuImportRequest,
 } from "@restaurant/shared";
 import { requireRole, requireStaffAuth } from "../../middleware/staff-auth.middleware.js";
@@ -11,6 +12,7 @@ import { validateBody, validateParams } from "../../middleware/validate.js";
 import {
   menuImportJobIdParamsSchema,
   menuImportPublishSchema,
+  menuImportSaveDraftSchema,
 } from "../../security/validation-schemas.js";
 import { logSecurityEvent } from "../../security/security-log.js";
 import { MenuServiceError } from "../menu/menu.service.js";
@@ -151,6 +153,27 @@ export function createMenuImportRouter(
         const job = await menuImportService.retryImportJob(
           req.staffSession!.restaurantId,
           String(req.params.jobId ?? "")
+        );
+        res.json({ job });
+      } catch (err) {
+        handleImportError(err, res, next);
+      }
+    }
+  );
+
+  router.put(
+    `${API_PATHS.ADMIN_MENU_IMPORTS}/:jobId/draft`,
+    auth,
+    adminOnly,
+    validateParams(menuImportJobIdParamsSchema),
+    validateBody(menuImportSaveDraftSchema),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const body = (req.body ?? {}) as { items?: MenuImportReviewDraftItem[] };
+        const job = await menuImportService.saveReviewDraft(
+          req.staffSession!.restaurantId,
+          String(req.params.jobId ?? ""),
+          Array.isArray(body.items) ? body.items : []
         );
         res.json({ job });
       } catch (err) {

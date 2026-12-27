@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   API_PATHS,
+  DEFAULT_RESTAURANT_TIMEZONE,
+  getLocalDateInTimezone,
   type AdminAiMetricsResponse,
   type BillDto,
   type DailySalesReportDto,
@@ -13,17 +15,25 @@ import {
 import { getWebEnvConfig } from "@/lib/env";
 import { useRealtime } from "@/lib/realtime/useRealtime";
 import { apiFetch, isTimeoutError } from "@/lib/api-fetch";
+import { GridCardsSkeleton } from "@/components/Skeletons";
+import { useToast } from "@/components/Toast";
 
 function formatInr(paise: number): string {
   return `₹${(paise / 100).toFixed(2)}`;
 }
 
 export function AdminBillingPanel() {
+  const toast = useToast();
+  const [loading, setLoading] = useState(true);
   const [bills, setBills] = useState<BillDto[]>([]);
+  const [billsNextCursor, setBillsNextCursor] = useState<string | null>(null);
+  const [loadingMoreBills, setLoadingMoreBills] = useState(false);
   const [report, setReport] = useState<DailySalesReportDto | null>(null);
   const [pilotReport, setPilotReport] = useState<PilotReportDto | null>(null);
   const [aiMetrics, setAiMetrics] = useState<AdminAiMetricsResponse | null>(null);
-  const [reportDate, setReportDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [reportDate, setReportDate] = useState(() =>
+    getLocalDateInTimezone(DEFAULT_RESTAURANT_TIMEZONE)
+  );
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -38,7 +48,10 @@ export function AdminBillingPanel() {
   const loadAll = useCallback(async () => {
     try {
       const [billsRes, repRes, pilotRes, aiRes, statusRes] = await Promise.all([
-        apiFetch(API_PATHS.BILLING_ADMIN, { credentials: "include", cache: "no-store" }),
+        apiFetch(`${API_PATHS.BILLING_ADMIN}?date=${encodeURIComponent(reportDate)}`, {
+          credentials: "include",
+          cache: "no-store",
+        }),
         apiFetch(`${API_PATHS.ADMIN_REPORTS_DAILY}?date=${encodeURIComponent(reportDate)}`, {
           credentials: "include",
           cache: "no-store",
@@ -55,6 +68,7 @@ export function AdminBillingPanel() {
       if (billsRes.ok) {
         const bData = await billsRes.json();
         setBills((bData.bills ?? []) as BillDto[]);
+        setBillsNextCursor((bData.nextCursor ?? null) as string | null);
       }
       if (repRes.ok) {
         const rData = await repRes.json();
@@ -70,6 +84,8 @@ export function AdminBillingPanel() {
       }
     } catch {
       // handled by parent panel if unauthenticated
+    } finally {
+      setLoading(false);
     }
   }, [reportDate]);
 
@@ -117,22 +133,29 @@ export function AdminBillingPanel() {
         if (res.status >= 400 && res.status < 500) {
           cashVerifyKeysRef.current.delete(bill.id);
         }
-        setError(data?.error?.message ?? "Cash verification failed");
+        const msg = data?.error?.message ?? "Cash verification failed";
+        setError(msg);
+        toast.error(msg);
         return;
       }
       cashVerifyKeysRef.current.delete(bill.id);
-      setNotice(`Cash payment verified for Table ${bill.tableNumber ?? bill.tableSessionId.slice(0, 8)}.`);
+      const okMsg = `Cash payment verified for Table ${bill.tableNumber ?? bill.tableSessionId.slice(0, 8)}.`;
+      setNotice(okMsg);
+      toast.success(okMsg);
       await loadAll();
     } catch (err) {
       if (isTimeoutError(err)) {
         await loadAll().catch(() => {});
         setTimedOutVerifyBill(bill);
-        setNotice(
-          "Verification timed out. Checking bill status — you can safely retry without double-posting."
-        );
+        const msg =
+          "Verification timed out. Checking bill status — you can safely retry without double-posting.";
+        setNotice(msg);
+        toast.error(msg);
         return;
       }
-      setError(err instanceof Error ? err.message : "Cash verification failed");
+      const errMsg = err instanceof Error ? err.message : "Cash verification failed";
+      setError(errMsg);
+      toast.error(errMsg);
     } finally {
       setBusyId(null);
     }
@@ -151,10 +174,14 @@ export function AdminBillingPanel() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(data?.error?.message ?? "Could not mark cash collected");
+        const msg = data?.error?.message ?? "Could not mark cash collected";
+        setError(msg);
+        toast.error(msg);
         return;
       }
-      setNotice(`Cash marked collected for Table ${bill.tableNumber ?? ""}.`);
+      const okMsg = `Cash marked collected for Table ${bill.tableNumber ?? ""}.`;
+      setNotice(okMsg);
+      toast.success(okMsg);
       await loadAll();
     } finally {
       setBusyId(null);
@@ -181,13 +208,44 @@ export function AdminBillingPanel() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(data?.error?.message ?? "Reconciliation failed");
+        const msg = data?.error?.message ?? "Reconciliation failed";
+        setError(msg);
+        toast.error(msg);
         return;
       }
-      setNotice(`Payment attempt status: ${data?.attempt?.status ?? "checked"}.`);
+      const okMsg = `Payment attempt status: ${data?.attempt?.status ?? "checked"}.`;
+      setNotice(okMsg);
+      toast.success(okMsg);
       await loadAll();
     } finally {
       setBusyId(null);
+    }
+  }
+
+  async function handleLoadMoreBills() {
+    if (!billsNextCursor || loadingMoreBills) return;
+    setLoadingMoreBills(true);
+    try {
+      const res = await apiFetch(
+        `${API_PATHS.BILLING_ADMIN}?date=${encodeURIComponent(reportDate)}&cursor=${encodeURIComponent(billsNextCursor)}`,
+        { credentials: "include", cache: "no-store" }
+      );
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        const msg = data?.error?.message ?? "Failed to load more bills";
+        setError(msg);
+        toast.error(msg);
+        return;
+      }
+      const bData = await res.json();
+      const more = (bData.bills ?? []) as BillDto[];
+      setBills((prev) => {
+        const seen = new Set(prev.map((b) => b.id));
+        return [...prev, ...more.filter((b) => !seen.has(b.id))];
+      });
+      setBillsNextCursor((bData.nextCursor ?? null) as string | null);
+    } finally {
+      setLoadingMoreBills(false);
     }
   }
 
@@ -463,7 +521,9 @@ export function AdminBillingPanel() {
             <span className="pill pill-amber">Test Gateway Controls</span>
           )}
         </div>
-        {bills.length === 0 ? (
+        {loading ? (
+          <GridCardsSkeleton count={4} minWidth="260px" label="Loading bills..." />
+        ) : bills.length === 0 ? (
           <p className="meta">No bills generated yet.</p>
         ) : (
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "16px" }}>
@@ -595,6 +655,18 @@ export function AdminBillingPanel() {
                 )}
               </div>
             ))}
+          </div>
+        )}
+        {billsNextCursor && (
+          <div style={{ display: "flex", justifyContent: "center", paddingTop: "8px" }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={loadingMoreBills}
+              onClick={() => void handleLoadMoreBills()}
+            >
+              {loadingMoreBills ? "Loading..." : "Load more paid bills"}
+            </button>
           </div>
         )}
       </section>

@@ -2,7 +2,7 @@
 
 import { apiFetch } from "@/lib/api-fetch";
 
-import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import {
   API_PATHS,
   hasLikelyNonVegName,
@@ -12,6 +12,7 @@ import {
   type MenuCategoryDto,
   type MenuImportDraftItem,
   type MenuImportJobDto,
+  type MenuImportReviewDraftItem,
   type MenuItemDto,
   type PublishMenuImportResponse,
 } from "@restaurant/shared";
@@ -43,18 +44,64 @@ function splitCsv(raw: string): string[] {
     .filter(Boolean);
 }
 
-function toEditableRow(item: MenuImportDraftItem): EditableImportRow {
+function toEditableRow(item: MenuImportDraftItem | MenuImportReviewDraftItem): EditableImportRow {
+  const draft = item as MenuImportReviewDraftItem;
   const hasNonVegConflict =
     item.dietaryTag === "veg" && hasLikelyNonVegName(item.nameEn, item.categoryName);
   return {
     ...item,
-    priceInput: item.priceRupees !== null ? String(item.priceRupees) : "",
-    prepInput: item.prepMinutes !== null ? String(item.prepMinutes) : "",
+    priceInput:
+      typeof draft.priceInput === "string"
+        ? draft.priceInput
+        : item.priceRupees !== null
+          ? String(item.priceRupees)
+          : "",
+    prepInput:
+      typeof draft.prepInput === "string"
+        ? draft.prepInput
+        : item.prepMinutes !== null
+          ? String(item.prepMinutes)
+          : "",
     allergensInput: item.allergenTags.join(", "),
     aliasesInput: item.searchAliases.join(", "),
-    dietaryConfirmed: item.dietaryTag !== null && !hasNonVegConflict,
-    allowNonVegNameOverride: false,
+    dietaryConfirmed:
+      typeof draft.dietaryConfirmed === "boolean"
+        ? draft.dietaryConfirmed
+        : item.dietaryTag !== null && !hasNonVegConflict,
+    allowNonVegNameOverride: draft.allowNonVegNameOverride ?? false,
+    ...(draft.targetItemId ? { targetItemId: draft.targetItemId } : {}),
   };
+}
+
+function toReviewDraftPayload(rows: EditableImportRow[]): MenuImportReviewDraftItem[] {
+  return rows.map((row) => {
+    const parsedPrice = row.priceInput.trim() === "" ? null : Number(row.priceInput);
+    const parsedPrep = row.prepInput.trim() === "" ? null : Number(row.prepInput);
+    return {
+      draftId: row.draftId,
+      categoryName: row.categoryName,
+      nameEn: row.nameEn,
+      nameHi: row.nameHi ?? null,
+      nameBn: row.nameBn ?? null,
+      priceRupees: parsedPrice !== null && Number.isFinite(parsedPrice) && parsedPrice >= 0 ? parsedPrice : null,
+      prepMinutes:
+        parsedPrep !== null && Number.isInteger(parsedPrep) && parsedPrep >= 0 ? parsedPrep : null,
+      dietaryTag: row.dietaryTag,
+      descriptionEn: row.descriptionEn ?? null,
+      descriptionHi: row.descriptionHi ?? null,
+      descriptionBn: row.descriptionBn ?? null,
+      descriptionIsAi: row.descriptionIsAi,
+      allergenTags: splitCsv(row.allergensInput),
+      searchAliases: splitCsv(row.aliasesInput),
+      sourceLine: row.sourceLine,
+      batchIndex: row.batchIndex,
+      priceInput: row.priceInput,
+      prepInput: row.prepInput,
+      dietaryConfirmed: row.dietaryConfirmed,
+      allowNonVegNameOverride: row.allowNonVegNameOverride,
+      ...(row.targetItemId ? { targetItemId: row.targetItemId } : {}),
+    };
+  });
 }
 
 export function AdminMenuImportSection({
@@ -71,6 +118,67 @@ export function AdminMenuImportSection({
   const [acceptPartialImport, setAcceptPartialImport] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [draftStatus, setDraftStatus] = useState<"idle" | "saving" | "saved" | "failed">("idle");
+  const draftDirtyRef = useRef(false);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveSeqRef = useRef(0);
+
+  const hydrateReviewRows = useCallback((targetJob: MenuImportJobDto) => {
+    const sourceItems = targetJob.reviewDraftItems ?? targetJob.extractedItems;
+    draftDirtyRef.current = false;
+    setRows(sourceItems.map(toEditableRow));
+    setDraftStatus(targetJob.reviewDraftItems ? "saved" : "idle");
+  }, []);
+
+  const persistDraft = useCallback(
+    async (jobId: string, nextRows: EditableImportRow[]) => {
+      const seq = ++saveSeqRef.current;
+      setDraftStatus("saving");
+      try {
+        const res = await apiFetch(`${API_PATHS.ADMIN_MENU_IMPORTS}/${jobId}/draft`, {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Requested-With": "fetch",
+          },
+          credentials: "include",
+          body: JSON.stringify({ items: toReviewDraftPayload(nextRows) }),
+        });
+        if (!res.ok) {
+          throw new Error("Draft save failed");
+        }
+        if (seq === saveSeqRef.current) {
+          setDraftStatus("saved");
+          draftDirtyRef.current = false;
+        }
+      } catch {
+        if (seq === saveSeqRef.current) {
+          setDraftStatus("failed");
+        }
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!job || job.status !== "ready_for_review" || !draftDirtyRef.current) {
+      return;
+    }
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+    }
+    const jobId = job.id;
+    saveTimerRef.current = setTimeout(() => {
+      saveTimerRef.current = null;
+      void persistDraft(jobId, rows);
+    }, 1000);
+    return () => {
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, [rows, job, persistDraft]);
 
   const loadLatestJob = useCallback(async () => {
     try {
@@ -85,13 +193,13 @@ export function AdminMenuImportSection({
         const latest = jobs[0];
         setJob(latest);
         if (latest.status === "ready_for_review") {
-          setRows(latest.extractedItems.map(toEditableRow));
+          hydrateReviewRows(latest);
         }
       }
     } catch {
       // Ignore initial background check errors
     }
-  }, []);
+  }, [hydrateReviewRows]);
 
   useEffect(() => {
     void loadLatestJob();
@@ -115,7 +223,7 @@ export function AdminMenuImportSection({
         const nextJob = data.job as MenuImportJobDto;
         setJob(nextJob);
         if (nextJob.status === "ready_for_review") {
-          setRows(nextJob.extractedItems.map(toEditableRow));
+          hydrateReviewRows(nextJob);
         }
       } catch {
         // Keep polling on transient network error
@@ -123,7 +231,7 @@ export function AdminMenuImportSection({
     }, 2000);
 
     return () => clearInterval(timer);
-  }, [job]);
+  }, [job, hydrateReviewRows]);
 
   const categoryNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -367,17 +475,20 @@ export function AdminMenuImportSection({
   }
 
   function updateRow(draftId: string, patch: Partial<EditableImportRow>) {
+    draftDirtyRef.current = true;
     setRows((prev) =>
       prev.map((row) => (row.draftId === draftId ? { ...row, ...patch } : row))
     );
   }
 
   function removeRow(draftId: string) {
+    draftDirtyRef.current = true;
     setRows((prev) => prev.filter((row) => row.draftId !== draftId));
   }
 
   function confirmCategoryDietaryTags(categoryName: string) {
     const targetKey = normalizeKey(categoryName);
+    draftDirtyRef.current = true;
     setRows((prev) =>
       prev.map((row) => {
         if (normalizeKey(row.categoryName) !== targetKey) return row;
@@ -396,6 +507,7 @@ export function AdminMenuImportSection({
   }
 
   function clearAllAiDescriptions() {
+    draftDirtyRef.current = true;
     setRows((prev) =>
       prev.map((row) =>
         row.descriptionIsAi
@@ -454,6 +566,12 @@ export function AdminMenuImportSection({
         throw new Error(data?.error?.message ?? "Publish failed");
       }
       const published = data as PublishMenuImportResponse;
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      draftDirtyRef.current = false;
+      setDraftStatus("idle");
       setJob(published.job);
       setRows([]);
       setNotice(
@@ -592,6 +710,35 @@ export function AdminMenuImportSection({
             <span className="badge badge-warn">
               Failed/Invalid: {rowAnalysis.invalidCount + job.batchesFailed}
             </span>
+            {draftStatus !== "idle" && (
+              <span
+                className={`badge ${
+                  draftStatus === "failed"
+                    ? "badge-warn"
+                    : draftStatus === "saved"
+                      ? "badge-ok"
+                      : ""
+                }`}
+                role="status"
+                aria-live="polite"
+                data-testid="menu-import-draft-status"
+              >
+                {draftStatus === "saving"
+                  ? "Saving draft..."
+                  : draftStatus === "saved"
+                    ? "Draft saved"
+                    : "Failed to save draft"}
+              </span>
+            )}
+            {draftStatus === "failed" && job && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void persistDraft(job.id, rows)}
+              >
+                Retry save
+              </button>
+            )}
           </div>
 
           {distinctCategories.length > 0 && (

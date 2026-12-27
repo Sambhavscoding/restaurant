@@ -4,8 +4,11 @@ import { apiFetch } from "@/lib/api-fetch";
 
 import { useCallback, useEffect, useState } from "react";
 import { API_PATHS, type MenuItemDto } from "@restaurant/shared";
+import { CardListSkeleton } from "@/components/Skeletons";
+import { useToast } from "@/components/Toast";
 
 export function KitchenAllergensPanel() {
+  const toast = useToast();
   const [items, setItems] = useState<MenuItemDto[]>([]);
   const [tagDrafts, setTagDrafts] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
@@ -65,10 +68,14 @@ export function KitchenAllergensPanel() {
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        setError(data?.error?.message ?? "Failed to update allergen verification");
+        const msg = data?.error?.message ?? "Failed to update allergen verification";
+        setError(msg);
+        toast.error(msg);
         return;
       }
-      setNotice(verified ? "Allergen tags verified." : "Marked unverified.");
+      const msg = verified ? "Allergen tags verified." : "Marked unverified.";
+      setNotice(msg);
+      toast.success(msg);
       await loadKitchenItems();
     } finally {
       setBusyKey(null);
@@ -92,9 +99,12 @@ export function KitchenAllergensPanel() {
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        setError(data?.error?.message ?? "Failed to toggle availability");
+        const msg = data?.error?.message ?? "Failed to toggle availability";
+        setError(msg);
+        toast.error(msg);
         return;
       }
+      toast.success(item.isAvailable ? `${item.nameEn} marked sold out.` : `${item.nameEn} back in stock.`);
       await loadKitchenItems();
     } finally {
       setBusyKey(null);
@@ -109,7 +119,7 @@ export function KitchenAllergensPanel() {
       <section className="card" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
         <h2>Kitchen Allergen Verification &amp; Availability ({items.length})</h2>
         {loading ? (
-          <p className="meta">Loading dishes...</p>
+          <CardListSkeleton count={3} label="Loading dishes..." />
         ) : items.length === 0 ? (
           <p className="meta">No active menu items found.</p>
         ) : (

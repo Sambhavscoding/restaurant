@@ -5,9 +5,12 @@ import { apiFetch } from "@/lib/api-fetch";
 import { useCallback, useEffect, useState } from "react";
 import { API_PATHS, type WaiterTableSummaryDto } from "@restaurant/shared";
 import { ConnectionStatusBanner } from "@/components/ConnectionStatusBanner";
+import { CardListSkeleton } from "@/components/Skeletons";
+import { useToast } from "@/components/Toast";
 import { useRealtime } from "@/lib/realtime/useRealtime";
 
 export function WaiterTablesPanel() {
+  const toast = useToast();
   const [summaries, setSummaries] = useState<WaiterTableSummaryDto[]>([]);
   const [moveTargets, setMoveTargets] = useState<Record<string, string>>({});
   const [replaceReasons, setReplaceReasons] = useState<Record<string, string>>({});
@@ -94,10 +97,16 @@ export function WaiterTablesPanel() {
       const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
       if (!res.ok) {
         const errObj = data?.error as { message?: string } | undefined;
-        setError(errObj?.message ?? "Action failed");
+        const errMsg = errObj?.message ?? "Action failed";
+        setError(errMsg);
+        toast.error(errMsg);
         return;
       }
-      if (onSuccess) setNotice(onSuccess(data));
+      if (onSuccess) {
+        const msg = onSuccess(data);
+        setNotice(msg);
+        toast.success(msg);
+      }
       await loadTables(true);
     } finally {
       setPendingAction(null);
@@ -162,7 +171,7 @@ export function WaiterTablesPanel() {
       </div>
 
       {loading ? (
-        <div className="card-compact"><p className="meta">Loading tables...</p></div>
+        <CardListSkeleton count={3} label="Loading tables..." />
       ) : summaries.length === 0 ? (
         <div className="card-compact"><p className="meta">No active tables assigned to you.</p></div>
       ) : (

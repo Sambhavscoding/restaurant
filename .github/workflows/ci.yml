@@ -47,3 +47,70 @@ jobs:
         env:
           TEST_DATABASE_URL: postgres://postgres:test_password@127.0.0.1:5432/restaurant_test
         run: npm run test:integration
+
+  playwright-e2e:
+    name: Playwright E2E Tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: test_password
+          POSTGRES_DB: restaurant_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d restaurant_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build workspaces
+        run: npm run build
+
+      - name: Install Playwright Chromium browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Bootstrap E2E Postgres database (migrations + test_api_login role)
+        env:
+          APP_ENV: test
+          NODE_ENV: test
+          E2E_DATABASE_URL: postgres://postgres:test_password@127.0.0.1:5432/restaurant_test
+          PROTOTYPE_DATA_MODE: dummy
+          PAYMENT_MODE: test_only
+          AI_PROVIDER: dummy
+        run: npx tsx -e "import { resetAndSeedE2eDatabase } from './e2e/helpers/seed-e2e.ts'; resetAndSeedE2eDatabase().catch((err) => { console.error(err); process.exit(1); });"
+
+      - name: Run Playwright E2E suite
+        env:
+          APP_ENV: test
+          NODE_ENV: test
+          E2E_DATABASE_URL: postgres://postgres:test_password@127.0.0.1:5432/restaurant_test
+          PROTOTYPE_DATA_MODE: dummy
+          PAYMENT_MODE: test_only
+          AI_PROVIDER: dummy
+          LOG_HASH_SECRET: ci-e2e-log-hash-secret-not-for-production
+        run: npx playwright test --reporter=html,line
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7

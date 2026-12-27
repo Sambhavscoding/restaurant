@@ -64,8 +64,10 @@ export function createBillingRouter(
     waiterOrAdmin,
     async (req: Request, res: Response, next: NextFunction) => {
       try {
-        const bills = await billingService.listAdminBills(req.staffSession!.restaurantId);
-        res.json({ bills });
+        const result = await billingService.listAdminBills(req.staffSession!.restaurantId, {
+          includePaid: false,
+        });
+        res.json({ bills: result.bills, date: result.date, timezone: result.timezone });
       } catch (err) {
         handleBillingError(err, res, next);
       }
@@ -78,8 +80,19 @@ export function createBillingRouter(
     adminOnly,
     async (req: Request, res: Response, next: NextFunction) => {
       try {
-        const bills = await billingService.listAdminBills(req.staffSession!.restaurantId);
-        res.json({ bills });
+        const dateParam = typeof req.query.date === "string" ? req.query.date : undefined;
+        const cursorParam = typeof req.query.cursor === "string" ? req.query.cursor : undefined;
+        const limitParam =
+          typeof req.query.limit === "string" && req.query.limit.trim().length > 0
+            ? Number(req.query.limit)
+            : undefined;
+        const result = await billingService.listAdminBills(req.staffSession!.restaurantId, {
+          date: dateParam,
+          cursor: cursorParam,
+          limit: limitParam,
+          includePaid: true,
+        });
+        res.json(result);
       } catch (err) {
         handleBillingError(err, res, next);
       }

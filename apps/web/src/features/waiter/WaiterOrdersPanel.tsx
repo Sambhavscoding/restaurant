@@ -14,6 +14,8 @@ import {
 } from "@restaurant/shared";
 import { AllergenStatusBadge } from "@/components/AllergenStatusBadge";
 import { ConnectionStatusBanner } from "@/components/ConnectionStatusBanner";
+import { CardListSkeleton } from "@/components/Skeletons";
+import { useToast } from "@/components/Toast";
 import { useRealtime } from "@/lib/realtime/useRealtime";
 import {
   clampAddItemQuantity,
@@ -22,6 +24,7 @@ import {
 } from "./waiter-menu-picker";
 
 export function WaiterOrdersPanel() {
+  const toast = useToast();
   const [orders, setOrders] = useState<WaiterOrderDto[]>([]);
   const [requests, setRequests] = useState<ServiceRequestDto[]>([]);
   const [bills, setBills] = useState<BillDto[]>([]);
@@ -194,10 +197,14 @@ export function WaiterOrdersPanel() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(data?.error?.message ?? "Failed to add item to order");
+        const msg = data?.error?.message ?? "Failed to add item to order";
+        setError(msg);
+        toast.error(msg);
         return;
       }
-      setNotice(`Added ${qty}x ${item.nameEn} to order.`);
+      const successMsg = `Added ${qty}x ${item.nameEn} to order.`;
+      setNotice(successMsg);
+      toast.success(successMsg);
       setOpenPickerOrderId(null);
       await loadData(true);
     } finally {
@@ -227,10 +234,13 @@ export function WaiterOrdersPanel() {
           });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      setError(data?.error?.message ?? "Failed to update order item");
+      const msg = data?.error?.message ?? "Failed to update order item";
+      setError(msg);
+      toast.error(msg);
       return;
     }
     setNotice("Order updated.");
+    toast.success("Order updated.");
     await loadData(true);
   }
 
@@ -247,10 +257,13 @@ export function WaiterOrdersPanel() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(data?.error?.message ?? "Action failed");
+        const errMsg = data?.error?.message ?? "Action failed";
+        setError(errMsg);
+        toast.error(errMsg);
         return;
       }
       setNotice(msg);
+      toast.success(msg);
       await loadData(true);
     } finally {
       setBusyActionUrl(null);
@@ -448,7 +461,7 @@ export function WaiterOrdersPanel() {
       <section style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
         <h2 style={{ fontSize: "16px", fontWeight: 700 }}>Active Table Orders ({orders.length})</h2>
         {loading ? (
-          <div className="card-compact"><p className="meta">Loading orders...</p></div>
+          <CardListSkeleton count={3} label="Loading orders..." />
         ) : orders.length === 0 ? (
           <div className="card-compact"><p className="meta">No orders yet.</p></div>
         ) : (

@@ -19,6 +19,7 @@ import {
 } from "@/components/motion/primitives";
 import { getWebEnvConfig } from "@/lib/env";
 import { useRealtime } from "@/lib/realtime/useRealtime";
+import { applyBillPaidEvent, reconcileLoadedBill } from "./bill-paid-state";
 import { apiFetch, isTimeoutError } from "@/lib/api-fetch";
 
 const REQUEST_LABELS: Array<{ type: ServiceRequestType; label: string }> = [
@@ -72,6 +73,7 @@ export function TableOrdersPanel() {
   const [serverEnv, setServerEnv] = useState<string | null>(null);
   const sessionEndedRef = useRef(false);
   const billPaidRef = useRef(false);
+  const billRef = useRef<BillDto | null>(null);
   const loadAbortRef = useRef<AbortController | null>(null);
   const webPaymentMode = getWebEnvConfig().paymentMode;
   const isSimulatorActive =
@@ -156,7 +158,11 @@ export function TableOrdersPanel() {
         if (loadedBill?.status === "paid") {
           billPaidRef.current = true;
         }
-        setBill(loadedBill);
+        setBill((prev) => {
+          const next = reconcileLoadedBill(prev, loadedBill, billPaidRef.current);
+          billRef.current = next;
+          return next;
+        });
       }
       setError(null);
     } catch (err) {
@@ -177,13 +183,20 @@ export function TableOrdersPanel() {
       if (sessionEndedRef.current) return;
       if (event.type === "bill.paid") {
         billPaidRef.current = true;
+        loadAbortRef.current?.abort();
+        loadAbortRef.current = null;
+        setLoading(false);
         const paidMethod = (event.payload.paidMethod as BillDto["paidMethod"]) ?? "cash";
-        setBill((prev) =>
-          prev
-            ? { ...prev, status: "paid", paidMethod, hasPendingOnlineAttempt: false }
-            : prev
-        );
+        const hadLoadedBill = billRef.current !== null;
+        setBill((prev) => {
+          const next = applyBillPaidEvent(prev, paidMethod);
+          billRef.current = next;
+          return next;
+        });
         setNotice("Payment received! Thank you for dining with us.");
+        if (!hadLoadedBill) {
+          void loadData(true);
+        }
         return;
       }
       void loadData(true);

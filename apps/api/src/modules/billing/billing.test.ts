@@ -371,14 +371,23 @@ function createBillingMemoryPool() {
         return { rows: [] };
       }
 
+      if (sql.includes("SELECT timezone FROM restaurants")) {
+        return { rows: [{ timezone: "Asia/Kolkata" }] };
+      }
+
       if (sql.includes("GROUP BY paid_method")) {
+        const startMs = params?.[0] ? new Date(String(params[0])).getTime() : -Infinity;
+        const endMs = params?.[1] ? new Date(String(params[1])).getTime() : Infinity;
         const byMethod = new Map<"cash" | "upi" | "card", { count: number; total: number }>();
         for (const b of bills.values()) {
-          if (b.status === "paid" && b.paid_method) {
-            const cur = byMethod.get(b.paid_method) ?? { count: 0, total: 0 };
-            cur.count += 1;
-            cur.total += b.total_paise;
-            byMethod.set(b.paid_method, cur);
+          if (b.status === "paid" && b.paid_method && b.paid_at) {
+            const t = b.paid_at.getTime();
+            if (t >= startMs && t < endMs) {
+              const cur = byMethod.get(b.paid_method) ?? { count: 0, total: 0 };
+              cur.count += 1;
+              cur.total += b.total_paise;
+              byMethod.set(b.paid_method, cur);
+            }
           }
         }
         return {
@@ -391,9 +400,12 @@ function createBillingMemoryPool() {
       }
 
       if (sql.includes("FROM payment_attempts") && sql.includes("GROUP BY status")) {
+        const startMs = params?.[0] ? new Date(String(params[0])).getTime() : -Infinity;
+        const endMs = params?.[1] ? new Date(String(params[1])).getTime() : Infinity;
         const map = new Map<string, { count: number; total: number }>();
         for (const a of attempts.values()) {
-          if (a.status === "pending" || a.status === "failed") {
+          const t = a.created_at.getTime();
+          if ((a.status === "pending" || a.status === "failed") && t >= startMs && t < endMs) {
             const cur = map.get(a.status) ?? { count: 0, total: 0 };
             cur.count += 1;
             cur.total += a.amount_paise;
@@ -1023,4 +1035,204 @@ test("SEC-15: payments webhook returns 400 MISSING_RAW_BODY when req.rawBody is 
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test("getDailySalesReport filters paid_at using restaurant timezone (00:30 IST and 23:30 IST)", async () => {
+  const { pool, bills } = createBillingMemoryPool();
+  const billingService = new BillingService(pool as never);
+
+  // Payment at 2026-12-27 00:30 IST = 2026-12-26T19:00:00Z
+  bills.set("bill-early-ist", {
+    id: "bill-early-ist",
+    restaurant_id: REST_ID,
+    table_session_id: SESSION_1,
+    subtotal_paise: 10000,
+    tax_paise: 500,
+    total_paise: 10500,
+    status: "paid",
+    paid_method: "upi",
+    paid_at: new Date("2026-12-26T19:00:00.000Z"),
+    bill_requested_at: null,
+    cash_collected_at: null,
+    cash_collected_by: null,
+    created_at: new Date("2026-12-26T18:50:00.000Z"),
+    updated_at: new Date("2026-12-26T19:00:00.000Z"),
+  });
+
+  // Payment at 2026-12-27 23:30 IST = 2026-12-27T18:00:00Z
+  bills.set("bill-late-ist", {
+    id: "bill-late-ist",
+    restaurant_id: REST_ID,
+    table_session_id: SESSION_2,
+    subtotal_paise: 20000,
+    tax_paise: 1000,
+    total_paise: 21000,
+    status: "paid",
+    paid_method: "card",
+    paid_at: new Date("2026-12-27T18:00:00.000Z"),
+    bill_requested_at: null,
+    cash_collected_at: null,
+    cash_collected_by: null,
+    created_at: new Date("2026-12-27T17:50:00.000Z"),
+    updated_at: new Date("2026-12-27T18:00:00.000Z"),
+  });
+
+  // Payment at 2026-12-26 23:30 IST = 2026-12-26T18:00:00Z (belongs to Dec 26, NOT Dec 27)
+  bills.set("bill-prev-ist", {
+    id: "bill-prev-ist",
+    restaurant_id: REST_ID,
+    table_session_id: SESSION_1,
+    subtotal_paise: 5000,
+    tax_paise: 250,
+    total_paise: 5250,
+    status: "paid",
+    paid_method: "cash",
+    paid_at: new Date("2026-12-26T18:00:00.000Z"),
+    bill_requested_at: null,
+    cash_collected_at: null,
+    cash_collected_by: null,
+    created_at: new Date("2026-12-26T17:50:00.000Z"),
+    updated_at: new Date("2026-12-26T18:00:00.000Z"),
+  });
+
+  const dec27 = await billingService.getDailySalesReport(REST_ID, "2026-12-27");
+  assert.equal(dec27.date, "2026-12-27");
+  assert.equal(dec27.timezone, "Asia/Kolkata");
+  assert.equal(dec27.paidBillCount, 2);
+  assert.equal(dec27.grossTotalPaise, 10500 + 21000);
+  assert.equal(dec27.byMethod.upi.totalPaise, 10500);
+  assert.equal(dec27.byMethod.card.totalPaise, 21000);
+  assert.equal(dec27.byMethod.cash.count, 0);
+
+  const dec26 = await billingService.getDailySalesReport(REST_ID, "2026-12-26");
+  assert.equal(dec26.paidBillCount, 1);
+  assert.equal(dec26.grossTotalPaise, 5250);
+  assert.equal(dec26.byMethod.cash.totalPaise, 5250);
+
+  const dec28 = await billingService.getDailySalesReport(REST_ID, "2026-12-28");
+  assert.equal(dec28.paidBillCount, 0);
+  assert.equal(dec28.grossTotalPaise, 0);
+});
+
+test("listAdminBills always includes unpaid bills and cursor-paginates paid bills by restaurant date", async () => {
+  const { pool, bills } = createBillingMemoryPool();
+  const billingService = new BillingService(pool as never);
+
+  // Override client.query wrapper for open/paid queries used by listAdminBills
+  const origConnect = pool.connect;
+  pool.connect = async () => {
+    const baseClient = await origConnect();
+    return {
+      ...baseClient,
+      query: async (sql: string, params?: unknown[]) => {
+        if (sql.includes("FROM bills b") && sql.includes("WHERE b.status <> 'paid'")) {
+          const rows = [...bills.values()]
+            .filter((b) => b.status !== "paid")
+            .map((b) => ({ ...b, table_id: TABLE_1, table_number: "T1", gst_rate_bps: 500 }));
+          return { rows };
+        }
+        if (sql.includes("FROM bills b") && sql.includes("WHERE b.status = 'paid'")) {
+          const startMs = new Date(String(params?.[0])).getTime();
+          const endMs = new Date(String(params?.[1])).getTime();
+          const hasCursor = sql.includes("(b.paid_at, b.id) <");
+          const cursorPaidAtMs = hasCursor ? new Date(String(params?.[2])).getTime() : Infinity;
+          const cursorId = hasCursor ? String(params?.[3]) : "";
+          const limitVal = Number(params?.[params.length - 1]);
+          const rows = [...bills.values()]
+            .filter((b) => b.status === "paid" && b.paid_at)
+            .filter((b) => {
+              const t = b.paid_at!.getTime();
+              if (t < startMs || t >= endMs) return false;
+              if (hasCursor) {
+                if (t < cursorPaidAtMs) return true;
+                if (t === cursorPaidAtMs && b.id < cursorId) return true;
+                return false;
+              }
+              return true;
+            })
+            .sort((a, b) => {
+              const diff = b.paid_at!.getTime() - a.paid_at!.getTime();
+              return diff !== 0 ? diff : b.id.localeCompare(a.id);
+            })
+            .slice(0, limitVal)
+            .map((b) => ({ ...b, table_id: TABLE_1, table_number: "T1", gst_rate_bps: 500 }));
+          return { rows };
+        }
+        return baseClient.query(sql, params);
+      },
+    };
+  };
+
+  bills.set("open-1", {
+    id: "open-1",
+    restaurant_id: REST_ID,
+    table_session_id: SESSION_1,
+    subtotal_paise: 10000,
+    tax_paise: 500,
+    total_paise: 10500,
+    status: "open",
+    paid_method: null,
+    paid_at: null,
+    bill_requested_at: null,
+    cash_collected_at: null,
+    cash_collected_by: null,
+    created_at: new Date("2026-12-20T10:00:00.000Z"),
+    updated_at: new Date("2026-12-20T10:00:00.000Z"),
+  });
+
+  // 3 paid bills on 2026-12-27 IST + 1 on 2026-12-26 IST
+  for (const [id, paidAt] of [
+    ["paid-1", "2026-12-27T04:00:00.000Z"],
+    ["paid-2", "2026-12-27T05:00:00.000Z"],
+    ["paid-3", "2026-12-27T06:00:00.000Z"],
+    ["paid-old", "2026-12-26T06:00:00.000Z"],
+  ] as const) {
+    bills.set(id, {
+      id,
+      restaurant_id: REST_ID,
+      table_session_id: SESSION_2,
+      subtotal_paise: 10000,
+      tax_paise: 500,
+      total_paise: 10500,
+      status: "paid",
+      paid_method: "upi",
+      paid_at: new Date(paidAt),
+      bill_requested_at: null,
+      cash_collected_at: null,
+      cash_collected_by: null,
+      created_at: new Date(paidAt),
+      updated_at: new Date(paidAt),
+    });
+  }
+
+  // Waiter mode: unpaid only
+  const waiterRes = await billingService.listAdminBills(REST_ID, {
+    date: "2026-12-27",
+    includePaid: false,
+  });
+  assert.deepEqual(waiterRes.bills.map((b) => b.id), ["open-1"]);
+  assert.equal(waiterRes.nextCursor, null);
+
+  // Page 1 (limit 2 paid bills): includes open-1 + newest 2 paid bills for Dec 27
+  const page1 = await billingService.listAdminBills(REST_ID, {
+    date: "2026-12-27",
+    limit: 2,
+  });
+  assert.deepEqual(page1.bills.map((b) => b.id), ["open-1", "paid-3", "paid-2"]);
+  assert.ok(page1.nextCursor);
+
+  // Page 2: returns remaining paid bill only (no duplicate open-1, no paid-old)
+  const page2 = await billingService.listAdminBills(REST_ID, {
+    date: "2026-12-27",
+    limit: 2,
+    cursor: page1.nextCursor!,
+  });
+  assert.deepEqual(page2.bills.map((b) => b.id), ["paid-1"]);
+  assert.equal(page2.nextCursor, null);
+
+  // Invalid cursor rejected
+  await assert.rejects(
+    () => billingService.listAdminBills(REST_ID, { cursor: "not-valid-cursor" }),
+    (err: unknown) => err instanceof Error && "code" in err && (err as { code: string }).code === "INVALID_CURSOR"
+  );
 });

@@ -1,10 +1,14 @@
 import type { Pool } from "pg";
-import type {
-  BillDto,
-  DailySalesReportDto,
-  PaymentAttemptDto,
-  PaymentAttemptStatus,
-  PaymentMethod,
+import {
+  DEFAULT_RESTAURANT_TIMEZONE,
+  getDayBoundsInTimezone,
+  getLocalDateInTimezone,
+  normalizeTimezone,
+  type BillDto,
+  type DailySalesReportDto,
+  type PaymentAttemptDto,
+  type PaymentAttemptStatus,
+  type PaymentMethod,
 } from "@restaurant/shared";
 import { withTenantTransaction, type QueryableClient } from "../../db/tenant-context.js";
 import { logSecurityEvent } from "../../security/security-log.js";
@@ -142,6 +146,49 @@ export interface BillingEventListener {
     tableSessionId: string;
     billId: string;
   }) => void | Promise<void>;
+}
+
+export interface ListBillsOptions {
+  date?: string;
+  cursor?: string;
+  limit?: number;
+  includePaid?: boolean;
+}
+
+export interface ListBillsResult {
+  bills: BillDto[];
+  nextCursor: string | null;
+  date: string;
+  timezone: string;
+}
+
+const DEFAULT_PAID_BILLS_LIMIT = 25;
+const MAX_PAID_BILLS_LIMIT = 100;
+
+export function encodeBillCursor(paidAt: Date, id: string): string {
+  return Buffer.from(JSON.stringify({ paidAt: paidAt.toISOString(), id }), "utf8").toString("base64url");
+}
+
+export function decodeBillCursor(cursor: string): { paidAt: Date; id: string } {
+  try {
+    const parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as {
+      paidAt?: unknown;
+      id?: unknown;
+    };
+    if (typeof parsed.paidAt !== "string" || typeof parsed.id !== "string") {
+      throw new Error("Invalid cursor shape");
+    }
+    const paidAt = new Date(parsed.paidAt);
+    if (Number.isNaN(paidAt.getTime())) {
+      throw new Error("Invalid cursor timestamp");
+    }
+    if (!parsed.id.trim()) {
+      throw new Error("Invalid cursor id");
+    }
+    return { paidAt, id: parsed.id };
+  } catch {
+    throw new BillingServiceError("INVALID_CURSOR", "Invalid pagination cursor.", 400);
+  }
 }
 
 export class BillingService {
@@ -323,75 +370,154 @@ export class BillingService {
     return updatedBill;
   }
 
-  async listAdminBills(restaurantId: string): Promise<BillDto[]> {
+  async listAdminBills(
+    restaurantId: string,
+    options: ListBillsOptions = {}
+  ): Promise<ListBillsResult> {
+    const includePaid = options.includePaid !== false;
+    if (options.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(options.date.trim())) {
+      throw new BillingServiceError("INVALID_DATE", "Date must be YYYY-MM-DD.", 400);
+    }
+    const decodedCursor =
+      options.cursor && options.cursor.trim().length > 0
+        ? decodeBillCursor(options.cursor.trim())
+        : null;
+    const rawLimit = options.limit ?? DEFAULT_PAID_BILLS_LIMIT;
+    if (!Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > MAX_PAID_BILLS_LIMIT) {
+      throw new BillingServiceError(
+        "INVALID_LIMIT",
+        `Limit must be an integer between 1 and ${MAX_PAID_BILLS_LIMIT}.`,
+        400
+      );
+    }
+    const limit = rawLimit;
+
     return withDeadlockRetry("billing.listAdminBills", () =>
       withTenantTransaction(this.pool, restaurantId, async (client) => {
+        const tzRes = await client.query<{ timezone: string | null }>(
+          `SELECT timezone FROM restaurants WHERE id = $1`,
+          [restaurantId]
+        );
+        const timezone = normalizeTimezone(tzRes.rows[0]?.timezone ?? DEFAULT_RESTAURANT_TIMEZONE);
+        const targetDate = options.date?.trim() || getLocalDateInTimezone(timezone);
+        const { start, end } = getDayBoundsInTimezone(targetDate, timezone);
+
         // Ensure every active table session with accepted orders has an up-to-date open bill
-        const activeSessionsRes = await client.query<{ id: string }>(
-          `SELECT DISTINCT o.table_session_id AS id
-           FROM orders o
-           WHERE o.status IN ('Accepted', 'Preparing', 'Ready', 'Served')
-             AND NOT EXISTS (
-               SELECT 1 FROM bills b WHERE b.table_session_id = o.table_session_id
-             )
-           ORDER BY o.table_session_id`
-        );
-        if (activeSessionsRes.rows.length > 0) {
-          // Match recalculateAndGetBill's lock order (table_sessions FOR UPDATE before bills)
-          // in deterministic sorted order to eliminate cross-session deadlocks.
-          await client.query(
-            `SELECT id FROM table_sessions
-             WHERE id = ANY($1::uuid[])
-             ORDER BY id
-             FOR UPDATE`,
-            [activeSessionsRes.rows.map((r) => r.id)]
+        // (only needed on the initial page, not cursor follow-ups).
+        if (!decodedCursor) {
+          const activeSessionsRes = await client.query<{ id: string }>(
+            `SELECT DISTINCT o.table_session_id AS id
+             FROM orders o
+             WHERE o.status IN ('Accepted', 'Preparing', 'Ready', 'Served')
+               AND NOT EXISTS (
+                 SELECT 1 FROM bills b WHERE b.table_session_id = o.table_session_id
+               )
+             ORDER BY o.table_session_id`
           );
+          if (activeSessionsRes.rows.length > 0) {
+            // Match recalculateAndGetBill's lock order (table_sessions FOR UPDATE before bills)
+            // in deterministic sorted order to eliminate cross-session deadlocks.
+            await client.query(
+              `SELECT id FROM table_sessions
+               WHERE id = ANY($1::uuid[])
+               ORDER BY id
+               FOR UPDATE`,
+              [activeSessionsRes.rows.map((r) => r.id)]
+            );
+          }
+          for (const s of activeSessionsRes.rows) {
+            const sessRes = await client.query<{ gst_rate_bps: number }>(
+              `SELECT ol.gst_rate_bps
+               FROM table_sessions ts
+               JOIN tables t ON t.restaurant_id = ts.restaurant_id AND t.id = ts.table_id
+               JOIN outlets ol ON ol.restaurant_id = t.restaurant_id AND ol.id = t.outlet_id
+               WHERE ts.id = $1`,
+              [s.id]
+            );
+            const gst = sessRes.rows[0]?.gst_rate_bps ?? 500;
+            const sumRes = await client.query<{ subtotal_paise: number }>(
+              `SELECT COALESCE(SUM(oi.unit_price_paise * oi.quantity), 0)::int AS subtotal_paise
+               FROM orders o
+               JOIN order_items oi ON oi.restaurant_id = o.restaurant_id AND oi.order_id = o.id
+               WHERE o.table_session_id = $1
+                 AND o.status IN ('Accepted', 'Preparing', 'Ready', 'Served')`,
+              [s.id]
+            );
+            const sub = sumRes.rows[0]?.subtotal_paise ?? 0;
+            const tax = computeTaxPaise(sub, gst);
+            await client.query(
+              `INSERT INTO bills (restaurant_id, table_session_id, subtotal_paise, tax_paise, total_paise)
+               VALUES ($1, $2, $3, $4, $5)
+               ON CONFLICT (restaurant_id, table_session_id) DO NOTHING`,
+              [restaurantId, s.id, sub, tax, sub + tax]
+            );
+          }
         }
-      for (const s of activeSessionsRes.rows) {
-        const sessRes = await client.query<{ gst_rate_bps: number }>(
-          `SELECT ol.gst_rate_bps
-           FROM table_sessions ts
-           JOIN tables t ON t.restaurant_id = ts.restaurant_id AND t.id = ts.table_id
-           JOIN outlets ol ON ol.restaurant_id = t.restaurant_id AND ol.id = t.outlet_id
-           WHERE ts.id = $1`,
-          [s.id]
-        );
-        const gst = sessRes.rows[0]?.gst_rate_bps ?? 500;
-        const sumRes = await client.query<{ subtotal_paise: number }>(
-          `SELECT COALESCE(SUM(oi.unit_price_paise * oi.quantity), 0)::int AS subtotal_paise
-           FROM orders o
-           JOIN order_items oi ON oi.restaurant_id = o.restaurant_id AND oi.order_id = o.id
-           WHERE o.table_session_id = $1
-             AND o.status IN ('Accepted', 'Preparing', 'Ready', 'Served')`,
-          [s.id]
-        );
-        const sub = sumRes.rows[0]?.subtotal_paise ?? 0;
-        const tax = computeTaxPaise(sub, gst);
-        await client.query(
-          `INSERT INTO bills (restaurant_id, table_session_id, subtotal_paise, tax_paise, total_paise)
-           VALUES ($1, $2, $3, $4, $5)
-           ON CONFLICT (restaurant_id, table_session_id) DO NOTHING`,
-          [restaurantId, s.id, sub, tax, sub + tax]
-        );
-      }
 
-      const res = await client.query<BillRow>(
-        `SELECT b.*, ts.table_id, t.table_number, ol.gst_rate_bps
-         FROM bills b
-         JOIN table_sessions ts ON ts.restaurant_id = b.restaurant_id AND ts.id = b.table_session_id
-         JOIN tables t ON t.restaurant_id = ts.restaurant_id AND t.id = ts.table_id
-         JOIN outlets ol ON ol.restaurant_id = t.restaurant_id AND ol.id = t.outlet_id
-         ORDER BY b.updated_at DESC, b.created_at DESC`
-      );
+        const openRows = decodedCursor
+          ? []
+          : (
+              await client.query<BillRow>(
+                `SELECT b.*, ts.table_id, t.table_number, ol.gst_rate_bps
+                 FROM bills b
+                 JOIN table_sessions ts ON ts.restaurant_id = b.restaurant_id AND ts.id = b.table_session_id
+                 JOIN tables t ON t.restaurant_id = ts.restaurant_id AND t.id = ts.table_id
+                 JOIN outlets ol ON ol.restaurant_id = t.restaurant_id AND ol.id = t.outlet_id
+                 WHERE b.status <> 'paid'
+                 ORDER BY b.updated_at DESC, b.created_at DESC, b.id DESC`
+              )
+            ).rows;
 
-      const attemptsMap = await this.loadAttemptsForBills(
-        client,
-        res.rows.map((r) => r.id)
-      );
+        let paidRows: BillRow[] = [];
+        let nextCursor: string | null = null;
+        if (includePaid) {
+          const paidParams: unknown[] = [start.toISOString(), end.toISOString()];
+          let cursorClause = "";
+          if (decodedCursor) {
+            paidParams.push(decodedCursor.paidAt.toISOString(), decodedCursor.id);
+            cursorClause = `AND (b.paid_at, b.id) < ($3::timestamptz, $4::uuid)`;
+          }
+          paidParams.push(limit + 1);
+          const limitIdx = paidParams.length;
+          const paidRes = await client.query<BillRow>(
+            `SELECT b.*, ts.table_id, t.table_number, ol.gst_rate_bps
+             FROM bills b
+             JOIN table_sessions ts ON ts.restaurant_id = b.restaurant_id AND ts.id = b.table_session_id
+             JOIN tables t ON t.restaurant_id = ts.restaurant_id AND t.id = ts.table_id
+             JOIN outlets ol ON ol.restaurant_id = t.restaurant_id AND ol.id = t.outlet_id
+             WHERE b.status = 'paid'
+               AND b.paid_at >= $1::timestamptz
+               AND b.paid_at < $2::timestamptz
+               ${cursorClause}
+             ORDER BY b.paid_at DESC, b.id DESC
+             LIMIT $${limitIdx}`,
+            paidParams
+          );
+          if (paidRes.rows.length > limit) {
+            paidRows = paidRes.rows.slice(0, limit);
+            const last = paidRows[paidRows.length - 1]!;
+            if (last.paid_at) {
+              nextCursor = encodeBillCursor(new Date(last.paid_at), last.id);
+            }
+          } else {
+            paidRows = paidRes.rows;
+          }
+        }
 
-      return res.rows.map((row) =>
-        mapBill(row, attemptsMap.get(row.id) ?? [], row.gst_rate_bps ?? 500)
-      );
+        const combinedRows = [...openRows, ...paidRows];
+        const attemptsMap = await this.loadAttemptsForBills(
+          client,
+          combinedRows.map((r) => r.id)
+        );
+
+        return {
+          bills: combinedRows.map((row) =>
+            mapBill(row, attemptsMap.get(row.id) ?? [], row.gst_rate_bps ?? 500)
+          ),
+          nextCursor,
+          date: targetDate,
+          timezone,
+        };
       })
     );
   }
@@ -400,12 +526,19 @@ export class BillingService {
     restaurantId: string,
     dateIso?: string
   ): Promise<DailySalesReportDto> {
-    const targetDate = (dateIso ?? new Date().toISOString().slice(0, 10)).trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
+    if (dateIso !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(dateIso.trim())) {
       throw new BillingServiceError("INVALID_DATE", "Date must be YYYY-MM-DD.", 400);
     }
 
     return withTenantTransaction(this.pool, restaurantId, async (client) => {
+      const tzRes = await client.query<{ timezone: string | null }>(
+        `SELECT timezone FROM restaurants WHERE id = $1`,
+        [restaurantId]
+      );
+      const timezone = normalizeTimezone(tzRes.rows[0]?.timezone ?? DEFAULT_RESTAURANT_TIMEZONE);
+      const targetDate = dateIso?.trim() || getLocalDateInTimezone(timezone);
+      const { start, end } = getDayBoundsInTimezone(targetDate, timezone);
+
       const paidRes = await client.query<{
         paid_method: PaymentMethod;
         cnt: number;
@@ -414,10 +547,10 @@ export class BillingService {
         `SELECT paid_method, COUNT(*)::int AS cnt, COALESCE(SUM(total_paise), 0)::int AS total
          FROM bills
          WHERE status = 'paid'
-           AND paid_at >= $1::date
-           AND paid_at < ($1::date + interval '1 day')
+           AND paid_at >= $1::timestamptz
+           AND paid_at < $2::timestamptz
          GROUP BY paid_method`,
-        [targetDate]
+        [start.toISOString(), end.toISOString()]
       );
 
       const byMethod: DailySalesReportDto["byMethod"] = {
@@ -444,10 +577,10 @@ export class BillingService {
         `SELECT status, COUNT(*)::int AS cnt, COALESCE(SUM(amount_paise), 0)::int AS total
          FROM payment_attempts
          WHERE status IN ('pending', 'failed')
-           AND created_at >= $1::date
-           AND created_at < ($1::date + interval '1 day')
+           AND created_at >= $1::timestamptz
+           AND created_at < $2::timestamptz
          GROUP BY status`,
-        [targetDate]
+        [start.toISOString(), end.toISOString()]
       );
 
       const pendingAttempts = { count: 0, totalPaise: 0 };
@@ -464,6 +597,7 @@ export class BillingService {
 
       return {
         date: targetDate,
+        timezone,
         paidBillCount,
         grossTotalPaise,
         byMethod,
