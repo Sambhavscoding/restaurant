@@ -1604,3 +1604,150 @@ test("two-column markdown table batches preserve per-item model categoryName", a
   assert.equal(result.items[0].categoryName, "NAAN & ROTIS");
   assert.equal(result.items[1].categoryName, "ROLLS & MUGHLI");
 });
+
+test("saveReviewDraft persists edited/removed rows, restores them on getJob, and rejects non-editable status", async () => {
+  const jobId = "77777777-7777-4777-8777-777777777777";
+  const now = new Date();
+  const jobRow: Record<string, unknown> = {
+    id: jobId,
+    restaurant_id: REST_A,
+    created_by_staff_id: STAFF_A,
+    status: "ready_for_review",
+    source_filename: "menu.png",
+    mime_type: "image/png",
+    file_size_bytes: 1234,
+    page_count: 1,
+    pages_used: 1,
+    tokens_used: 50,
+    sarvam_doc_job_id: "doc-draft",
+    parse_status: "completed",
+    failed_pages: [],
+    parsed_markdown: "## Mains\nDal Makhani 240\nPaneer Tikka 280",
+    batches_total: 1,
+    batches_failed: 0,
+    batch_errors: [],
+    extracted_items: [
+      {
+        draftId: "d1",
+        categoryName: "Mains",
+        nameEn: "Dal Makhani",
+        nameHi: null,
+        nameBn: null,
+        priceRupees: 240,
+        prepMinutes: 20,
+        dietaryTag: "veg",
+        descriptionEn: null,
+        descriptionHi: null,
+        descriptionBn: null,
+        descriptionIsAi: false,
+        allergenTags: [],
+        searchAliases: [],
+        sourceLine: "Dal Makhani 240",
+        batchIndex: 0,
+      },
+      {
+        draftId: "d2",
+        categoryName: "Mains",
+        nameEn: "Paneer Tikka",
+        nameHi: null,
+        nameBn: null,
+        priceRupees: 280,
+        prepMinutes: 15,
+        dietaryTag: "veg",
+        descriptionEn: null,
+        descriptionHi: null,
+        descriptionBn: null,
+        descriptionIsAi: false,
+        allergenTags: [],
+        searchAliases: [],
+        sourceLine: "Paneer Tikka 280",
+        batchIndex: 0,
+      },
+    ],
+    review_draft_items: null,
+    review_draft_updated_at: null,
+    published_summary: null,
+    error_message: null,
+    heartbeat_at: now,
+    started_at: now,
+    completed_at: now,
+    published_at: null,
+    created_at: now,
+    updated_at: now,
+  };
+
+  const client = {
+    query: async (sql: string, params?: unknown[]) => {
+      if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK" || sql.includes("set_config")) {
+        return { rows: [] };
+      }
+      if (sql.includes("UPDATE menu_import_jobs") && sql.includes("status = 'failed'")) {
+        return { rows: [] };
+      }
+      if (sql.includes("SELECT") && sql.includes("FROM menu_import_jobs")) {
+        return { rows: [{ ...jobRow }] };
+      }
+      if (sql.includes("UPDATE menu_import_jobs") && sql.includes("review_draft_items =")) {
+        jobRow.review_draft_items = JSON.parse(String(params?.[1]));
+        jobRow.review_draft_updated_at = new Date();
+        jobRow.updated_at = new Date();
+        return { rows: [{ ...jobRow }] };
+      }
+      return { rows: [] };
+    },
+    release: () => {},
+  };
+
+  const pool = {
+    connect: async () => client,
+    query: async () => ({ rows: [] }),
+  };
+
+  const service = new MenuImportService(
+    pool as never,
+    new MenuService(pool as never),
+    { parseDocument: async () => { throw new Error("unused"); } },
+    async () => { throw new Error("unused"); }
+  );
+
+  // Save draft with d2 removed and d1 price edited to 260
+  const saved = await service.saveReviewDraft(REST_A, jobId, [
+    {
+      draftId: "d1",
+      categoryName: "Mains",
+      nameEn: "Dal Makhani Special",
+      nameHi: null,
+      nameBn: null,
+      priceRupees: 260,
+      prepMinutes: 25,
+      dietaryTag: "veg",
+      descriptionEn: null,
+      descriptionHi: null,
+      descriptionBn: null,
+      descriptionIsAi: false,
+      allergenTags: [],
+      searchAliases: [],
+      sourceLine: "Dal Makhani 240",
+      batchIndex: 0,
+      priceInput: "260",
+      prepInput: "25",
+      dietaryConfirmed: true,
+    },
+  ]);
+  assert.equal(saved.reviewDraftItems?.length, 1);
+  assert.equal(saved.reviewDraftItems?.[0].nameEn, "Dal Makhani Special");
+  assert.ok(saved.reviewDraftUpdatedAt);
+
+  // Refresh restores the draft
+  const fetched = await service.getJob(REST_A, jobId);
+  assert.equal(fetched.reviewDraftItems?.length, 1);
+  assert.equal(fetched.reviewDraftItems?.[0].priceRupees, 260);
+  assert.equal(fetched.reviewDraftItems?.[0].dietaryConfirmed, true);
+
+  // Saving draft after publish is rejected with 409
+  jobRow.status = "published";
+  await assert.rejects(
+    () => service.saveReviewDraft(REST_A, jobId, []),
+    (err: unknown) => err instanceof Error && "code" in err && (err as { code: string }).code === "JOB_NOT_EDITABLE"
+  );
+});

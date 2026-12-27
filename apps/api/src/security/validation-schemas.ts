@@ -204,6 +204,34 @@ const publishMenuImportItemSchema = z.object({
   targetItemId: uuidSchema.optional(),
 });
 
+const menuImportReviewDraftItemSchema = z.object({
+  draftId: nonEmptyShortString(128),
+  categoryName: z.string().max(120),
+  nameEn: z.string().max(200),
+  nameHi: nullableOptionalString(200),
+  nameBn: nullableOptionalString(200),
+  priceRupees: z.number().finite().min(0).max(1_000_000).nullable(),
+  prepMinutes: z.number().finite().int().min(0).max(600).nullable(),
+  dietaryTag: z.enum(["veg", "non_veg", "jain"]).nullable(),
+  descriptionEn: nullableOptionalString(1000),
+  descriptionHi: nullableOptionalString(1000),
+  descriptionBn: nullableOptionalString(1000),
+  descriptionIsAi: z.boolean(),
+  allergenTags: z.array(z.string().max(64)).max(30),
+  searchAliases: z.array(z.string().max(100)).max(30),
+  sourceLine: z.string().max(1000),
+  batchIndex: z.number().finite().int().min(0).max(1000),
+  priceInput: z.string().max(40).optional(),
+  prepInput: z.string().max(40).optional(),
+  dietaryConfirmed: z.boolean().optional(),
+  allowNonVegNameOverride: z.boolean().optional(),
+  targetItemId: uuidSchema.optional(),
+});
+
+export const menuImportSaveDraftSchema = z.object({
+  items: z.array(menuImportReviewDraftItemSchema).max(300),
+});
+
 export const menuImportPublishSchema = z.object({
   items: z.array(publishMenuImportItemSchema).min(1).max(300),
   acceptPartialImport: z.boolean().optional(),

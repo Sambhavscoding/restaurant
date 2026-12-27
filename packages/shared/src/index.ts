@@ -1068,6 +1068,14 @@ export interface MenuImportPublishSummary {
   categoriesCreatedCount: number;
 }
 
+export interface MenuImportReviewDraftItem extends MenuImportDraftItem {
+  priceInput?: string;
+  prepInput?: string;
+  dietaryConfirmed?: boolean;
+  allowNonVegNameOverride?: boolean;
+  targetItemId?: string;
+}
+
 export interface MenuImportJobDto {
   id: string;
   restaurantId: string;
@@ -1088,6 +1096,8 @@ export interface MenuImportJobDto {
   batchesFailed: number;
   batchErrors: MenuImportBatchError[];
   extractedItems: MenuImportDraftItem[];
+  reviewDraftItems?: MenuImportReviewDraftItem[] | null;
+  reviewDraftUpdatedAt?: string | null;
   publishedSummary: MenuImportPublishSummary | null;
   errorMessage: string | null;
   heartbeatAt: string;

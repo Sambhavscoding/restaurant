@@ -11,6 +11,7 @@ import type {
   MenuImportJobDto,
   MenuImportJobStatus,
   MenuImportPublishSummary,
+  MenuImportReviewDraftItem,
   PublishMenuImportRequest,
   PublishMenuImportResponse,
 } from "@restaurant/shared";
@@ -63,6 +64,8 @@ interface MenuImportJobRow {
   batches_failed: number;
   batch_errors: MenuImportBatchError[];
   extracted_items: MenuImportDraftItem[];
+  review_draft_items: MenuImportReviewDraftItem[] | null;
+  review_draft_updated_at: Date | null;
   published_summary: MenuImportPublishSummary | null;
   error_message: string | null;
   heartbeat_at: Date;
@@ -99,6 +102,10 @@ function mapJobRow(row: MenuImportJobRow): MenuImportJobDto {
     batchesFailed: row.batches_failed,
     batchErrors: Array.isArray(row.batch_errors) ? row.batch_errors : [],
     extractedItems,
+    reviewDraftItems: Array.isArray(row.review_draft_items) ? row.review_draft_items : null,
+    reviewDraftUpdatedAt: row.review_draft_updated_at
+      ? new Date(row.review_draft_updated_at).toISOString()
+      : null,
     publishedSummary: row.published_summary ?? null,
     errorMessage: row.error_message,
     heartbeatAt: new Date(row.heartbeat_at).toISOString(),
@@ -114,7 +121,7 @@ const JOB_SELECT_COLUMNS = `
   id, restaurant_id, created_by_staff_id, status, source_filename, mime_type,
   file_size_bytes, page_count, pages_used, tokens_used, sarvam_doc_job_id,
   parse_status, failed_pages, parsed_markdown, batches_total, batches_failed,
-  batch_errors, extracted_items, published_summary, error_message,
+  batch_errors, extracted_items, review_draft_items, review_draft_updated_at, published_summary, error_message,
   heartbeat_at, started_at, completed_at, published_at, created_at, updated_at
 `;
 
@@ -406,6 +413,44 @@ export class MenuImportService {
     this.activeTasks.set(row.id, task);
 
     return mapJobRow(row);
+  }
+
+  async saveReviewDraft(
+    restaurantId: string,
+    jobId: string,
+    items: MenuImportReviewDraftItem[]
+  ): Promise<MenuImportJobDto> {
+    return withTenantTransaction(this.pool, restaurantId, async (client) => {
+      const res = await client.query<MenuImportJobRow>(
+        `SELECT ${JOB_SELECT_COLUMNS}
+         FROM menu_import_jobs
+         WHERE id = $1
+         FOR UPDATE`,
+        [jobId]
+      );
+      const job = res.rows[0];
+      if (!job) {
+        throw new MenuImportServiceError("IMPORT_JOB_NOT_FOUND", "Import job not found.", 404);
+      }
+      if (job.status !== "ready_for_review") {
+        throw new MenuImportServiceError(
+          "JOB_NOT_EDITABLE",
+          `Review drafts can only be saved while ready for review (current status: ${job.status}).`,
+          409
+        );
+      }
+
+      const updated = await client.query<MenuImportJobRow>(
+        `UPDATE menu_import_jobs
+         SET review_draft_items = $2::jsonb,
+             review_draft_updated_at = now(),
+             updated_at = now()
+         WHERE id = $1
+         RETURNING ${JOB_SELECT_COLUMNS}`,
+        [jobId, JSON.stringify(items)]
+      );
+      return mapJobRow(updated.rows[0]);
+    });
   }
 
   async publishImportJob(
