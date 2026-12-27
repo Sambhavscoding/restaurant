@@ -104,7 +104,23 @@ export function createApp(config: ApiConfig, deps: AppDependencies = {}): Expres
   const app = express();
 
   app.disable("x-powered-by");
-  app.set("trust proxy", 1);
+  app.set("trust proxy", config.trustProxyHops);
+
+  if (config.debugProxyHeaders) {
+    app.use((req: Request, _res: Response, next: NextFunction) => {
+      console.info(
+        JSON.stringify({
+          event: "debug_proxy_headers",
+          method: req.method,
+          path: req.path,
+          ip: req.ip,
+          xForwardedFor: req.get("x-forwarded-for") ?? null,
+          trustProxyHops: config.trustProxyHops,
+        })
+      );
+      next();
+    });
+  }
 
   if (config.logHashSecret) {
     configureSecurityLogSecret(config.logHashSecret);

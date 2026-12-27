@@ -31,6 +31,8 @@ export interface ApiConfig {
   razorpayKeySecret?: string;
   razorpayWebhookSecret?: string;
   razorpayFlowMode: "checkout" | "dynamic_upi_qr";
+  trustProxyHops: number;
+  debugProxyHeaders: boolean;
 }
 
 const ALLOWED_ENVIRONMENTS: ReadonlySet<string> = new Set([
@@ -126,6 +128,15 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     throw new Error(`LOG_HASH_SECRET is required in "${rawEnv}" environment.`);
   }
 
+  const rawTrustProxyHops = (env.TRUST_PROXY_HOPS ?? "1").trim();
+  const trustProxyHops = Number.parseInt(rawTrustProxyHops, 10);
+  if (!/^\d+$/.test(rawTrustProxyHops) || !Number.isInteger(trustProxyHops) || trustProxyHops < 0 || trustProxyHops > 20) {
+    throw new Error(`Invalid TRUST_PROXY_HOPS "${rawTrustProxyHops}". Expected an integer between 0 and 20.`);
+  }
+
+  const debugProxyHeadersRaw = (env.DEBUG_PROXY_HEADERS ?? "false").trim().toLowerCase();
+  const debugProxyHeaders = debugProxyHeadersRaw === "true" || debugProxyHeadersRaw === "1";
+
   return {
     port,
     environment: rawEnv as AppEnvironment,
@@ -153,5 +164,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     razorpayKeySecret: env.RAZORPAY_KEY_SECRET?.trim() || undefined,
     razorpayWebhookSecret: env.RAZORPAY_WEBHOOK_SECRET?.trim() || undefined,
     razorpayFlowMode,
+    trustProxyHops,
+    debugProxyHeaders,
   };
 }
