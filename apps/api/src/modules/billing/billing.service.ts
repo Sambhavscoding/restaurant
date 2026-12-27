@@ -1,10 +1,14 @@
 import type { Pool } from "pg";
-import type {
-  BillDto,
-  DailySalesReportDto,
-  PaymentAttemptDto,
-  PaymentAttemptStatus,
-  PaymentMethod,
+import {
+  DEFAULT_RESTAURANT_TIMEZONE,
+  getDayBoundsInTimezone,
+  getLocalDateInTimezone,
+  normalizeTimezone,
+  type BillDto,
+  type DailySalesReportDto,
+  type PaymentAttemptDto,
+  type PaymentAttemptStatus,
+  type PaymentMethod,
 } from "@restaurant/shared";
 import { withTenantTransaction, type QueryableClient } from "../../db/tenant-context.js";
 import { logSecurityEvent } from "../../security/security-log.js";
@@ -400,12 +404,19 @@ export class BillingService {
     restaurantId: string,
     dateIso?: string
   ): Promise<DailySalesReportDto> {
-    const targetDate = (dateIso ?? new Date().toISOString().slice(0, 10)).trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
+    if (dateIso !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(dateIso.trim())) {
       throw new BillingServiceError("INVALID_DATE", "Date must be YYYY-MM-DD.", 400);
     }
 
     return withTenantTransaction(this.pool, restaurantId, async (client) => {
+      const tzRes = await client.query<{ timezone: string | null }>(
+        `SELECT timezone FROM restaurants WHERE id = $1`,
+        [restaurantId]
+      );
+      const timezone = normalizeTimezone(tzRes.rows[0]?.timezone ?? DEFAULT_RESTAURANT_TIMEZONE);
+      const targetDate = dateIso?.trim() || getLocalDateInTimezone(timezone);
+      const { start, end } = getDayBoundsInTimezone(targetDate, timezone);
+
       const paidRes = await client.query<{
         paid_method: PaymentMethod;
         cnt: number;
@@ -414,10 +425,10 @@ export class BillingService {
         `SELECT paid_method, COUNT(*)::int AS cnt, COALESCE(SUM(total_paise), 0)::int AS total
          FROM bills
          WHERE status = 'paid'
-           AND paid_at >= $1::date
-           AND paid_at < ($1::date + interval '1 day')
+           AND paid_at >= $1::timestamptz
+           AND paid_at < $2::timestamptz
          GROUP BY paid_method`,
-        [targetDate]
+        [start.toISOString(), end.toISOString()]
       );
 
       const byMethod: DailySalesReportDto["byMethod"] = {
@@ -444,10 +455,10 @@ export class BillingService {
         `SELECT status, COUNT(*)::int AS cnt, COALESCE(SUM(amount_paise), 0)::int AS total
          FROM payment_attempts
          WHERE status IN ('pending', 'failed')
-           AND created_at >= $1::date
-           AND created_at < ($1::date + interval '1 day')
+           AND created_at >= $1::timestamptz
+           AND created_at < $2::timestamptz
          GROUP BY status`,
-        [targetDate]
+        [start.toISOString(), end.toISOString()]
       );
 
       const pendingAttempts = { count: 0, totalPaise: 0 };
@@ -464,6 +475,7 @@ export class BillingService {
 
       return {
         date: targetDate,
+        timezone,
         paidBillCount,
         grossTotalPaise,
         byMethod,

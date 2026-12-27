@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   API_PATHS,
+  DEFAULT_RESTAURANT_TIMEZONE,
+  getLocalDateInTimezone,
   type AdminAiMetricsResponse,
   type BillDto,
   type DailySalesReportDto,
@@ -23,7 +25,9 @@ export function AdminBillingPanel() {
   const [report, setReport] = useState<DailySalesReportDto | null>(null);
   const [pilotReport, setPilotReport] = useState<PilotReportDto | null>(null);
   const [aiMetrics, setAiMetrics] = useState<AdminAiMetricsResponse | null>(null);
-  const [reportDate, setReportDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [reportDate, setReportDate] = useState(() =>
+    getLocalDateInTimezone(DEFAULT_RESTAURANT_TIMEZONE)
+  );
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
