@@ -9,6 +9,7 @@ import {
   type MenuCategoryDto,
   type MenuItemDto,
 } from "@restaurant/shared";
+import { CardListSkeleton } from "@/components/Skeletons";
 import { AdminMenuImportSection } from "./AdminMenuImportSection";
 
 function splitCsv(raw: string): string[] {
@@ -427,7 +428,7 @@ export function AdminMenuPanel() {
           <h2>Menu Items ({filteredItems.length})</h2>
         </div>
         {loading ? (
-          <p className="meta">Loading menu...</p>
+          <CardListSkeleton count={3} label="Loading menu..." />
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
             {filteredItems.map((item) => (

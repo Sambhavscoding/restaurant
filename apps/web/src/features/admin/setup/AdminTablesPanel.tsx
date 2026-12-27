@@ -10,6 +10,7 @@ import {
   type StaffMemberDto,
   type TableDto,
 } from "@restaurant/shared";
+import { CardListSkeleton } from "@/components/Skeletons";
 
 export function AdminTablesPanel() {
   const [outlet, setOutlet] = useState<OutletDto | null>(null);
@@ -205,7 +206,7 @@ export function AdminTablesPanel() {
         </div>
 
         {loading && !outlet ? (
-          <p className="meta">Loading outlet...</p>
+          <CardListSkeleton count={2} label="Loading outlet..." />
         ) : outlet ? (
           <form onSubmit={handleUpdateOutlet} style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
             <div className="grid-2" style={{ gap: "16px" }}>
@@ -343,7 +344,7 @@ export function AdminTablesPanel() {
         </div>
 
         {loading ? (
-          <p className="meta">Loading tables...</p>
+          <CardListSkeleton count={3} label="Loading tables..." />
         ) : tables.length === 0 ? (
           <p className="meta">
             No tables configured yet. Add your first table above.
