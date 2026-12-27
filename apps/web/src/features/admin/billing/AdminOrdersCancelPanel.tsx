@@ -15,8 +15,8 @@ export function AdminOrdersCancelPanel() {
   const [loading, setLoading] = useState(true);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
 
-  const loadOrders = useCallback(async () => {
-    setLoading(true);
+  const loadOrders = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await apiFetch(API_PATHS.ORDERS_ADMIN, {
         credentials: "include",
@@ -27,21 +27,23 @@ export function AdminOrdersCancelPanel() {
       setOrders(data.orders as WaiterOrderDto[]);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load orders");
+      if (!silent) {
+        setError(err instanceof Error ? err.message : "Failed to load orders");
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadOrders();
+    void loadOrders(false);
   }, [loadOrders]);
 
   const realtimeState = useRealtime({
     actorType: "staff",
-    onFetchSnapshot: loadOrders,
+    onFetchSnapshot: () => loadOrders(true),
     onEvent: () => {
-      void loadOrders();
+      void loadOrders(true);
     },
   });
 
@@ -67,7 +69,7 @@ export function AdminOrdersCancelPanel() {
         return;
       }
       setNotice(`Order #${order.id.slice(0, 8)} cancelled.`);
-      await loadOrders();
+      await loadOrders(true);
     } finally {
       setCancellingId(null);
     }
