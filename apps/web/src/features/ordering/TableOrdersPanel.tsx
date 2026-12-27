@@ -19,6 +19,7 @@ import {
 } from "@/components/motion/primitives";
 import { getWebEnvConfig } from "@/lib/env";
 import { useRealtime } from "@/lib/realtime/useRealtime";
+import { applyBillPaidEvent, reconcileLoadedBill } from "./bill-paid-state";
 import { apiFetch, isTimeoutError } from "@/lib/api-fetch";
 
 const REQUEST_LABELS: Array<{ type: ServiceRequestType; label: string }> = [
@@ -156,9 +157,7 @@ export function TableOrdersPanel() {
         if (loadedBill?.status === "paid") {
           billPaidRef.current = true;
         }
-        setBill((prev) =>
-          prev?.status === "paid" && loadedBill?.status !== "paid" ? prev : loadedBill
-        );
+        setBill((prev) => reconcileLoadedBill(prev, loadedBill, billPaidRef.current));
       }
       setError(null);
     } catch (err) {
@@ -181,13 +180,11 @@ export function TableOrdersPanel() {
         billPaidRef.current = true;
         loadAbortRef.current?.abort();
         loadAbortRef.current = null;
+        setLoading(false);
         const paidMethod = (event.payload.paidMethod as BillDto["paidMethod"]) ?? "cash";
-        setBill((prev) =>
-          prev
-            ? { ...prev, status: "paid", paidMethod, hasPendingOnlineAttempt: false }
-            : prev
-        );
+        setBill((prev) => applyBillPaidEvent(prev, paidMethod));
         setNotice("Payment received! Thank you for dining with us.");
+        void loadData(true);
         return;
       }
       void loadData(true);
