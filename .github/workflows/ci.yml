@@ -92,7 +92,7 @@ jobs:
           PROTOTYPE_DATA_MODE: dummy
           PAYMENT_MODE: test_only
           AI_PROVIDER: dummy
-        run: npx tsx -e "import { resetAndSeedE2eDatabase } from './e2e/helpers/seed-e2e.js'; resetAndSeedE2eDatabase().catch((err) => { console.error(err); process.exit(1); });"
+        run: npx tsx -e "import { resetAndSeedE2eDatabase } from './e2e/helpers/seed-e2e.ts'; resetAndSeedE2eDatabase().catch((err) => { console.error(err); process.exit(1); });"
 
       - name: Run Playwright E2E suite
         env:
