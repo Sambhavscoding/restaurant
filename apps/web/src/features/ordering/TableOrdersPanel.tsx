@@ -73,6 +73,7 @@ export function TableOrdersPanel() {
   const [serverEnv, setServerEnv] = useState<string | null>(null);
   const sessionEndedRef = useRef(false);
   const billPaidRef = useRef(false);
+  const billRef = useRef<BillDto | null>(null);
   const loadAbortRef = useRef<AbortController | null>(null);
   const webPaymentMode = getWebEnvConfig().paymentMode;
   const isSimulatorActive =
@@ -157,7 +158,11 @@ export function TableOrdersPanel() {
         if (loadedBill?.status === "paid") {
           billPaidRef.current = true;
         }
-        setBill((prev) => reconcileLoadedBill(prev, loadedBill, billPaidRef.current));
+        setBill((prev) => {
+          const next = reconcileLoadedBill(prev, loadedBill, billPaidRef.current);
+          billRef.current = next;
+          return next;
+        });
       }
       setError(null);
     } catch (err) {
@@ -182,9 +187,16 @@ export function TableOrdersPanel() {
         loadAbortRef.current = null;
         setLoading(false);
         const paidMethod = (event.payload.paidMethod as BillDto["paidMethod"]) ?? "cash";
-        setBill((prev) => applyBillPaidEvent(prev, paidMethod));
+        const hadLoadedBill = billRef.current !== null;
+        setBill((prev) => {
+          const next = applyBillPaidEvent(prev, paidMethod);
+          billRef.current = next;
+          return next;
+        });
         setNotice("Payment received! Thank you for dining with us.");
-        void loadData(true);
+        if (!hadLoadedBill) {
+          void loadData(true);
+        }
         return;
       }
       void loadData(true);
