@@ -148,6 +148,15 @@ test.describe("Tap Menu & Cart", () => {
         E2E_FIXTURE.restaurantId,
         E2E_FIXTURE.tables.t1.sessionId
       );
+      await expect
+        .poll(async () => {
+          dbCart = await getDbOpenCartState(
+            E2E_FIXTURE.restaurantId,
+            E2E_FIXTURE.tables.t1.sessionId
+          );
+          return dbCart.totalQuantity;
+        })
+        .toBe(3);
       expect(dbCart.totalQuantity).toBe(3);
       expect(dbCart.subtotalPaise).toBe(39000);
       expect(dbCart.gstRateBps).toBe(500);
@@ -162,10 +171,15 @@ test.describe("Tap Menu & Cart", () => {
       await page1.getByTestId(`cart-inc-${alooItem.id}`).click();
       await expect(page1.getByTestId(`cart-qty-${alooItem.id}`)).toHaveText("2");
 
-      dbCart = await getDbOpenCartState(
-        E2E_FIXTURE.restaurantId,
-        E2E_FIXTURE.tables.t1.sessionId
-      );
+      await expect
+        .poll(async () => {
+          dbCart = await getDbOpenCartState(
+            E2E_FIXTURE.restaurantId,
+            E2E_FIXTURE.tables.t1.sessionId
+          );
+          return dbCart.totalQuantity;
+        })
+        .toBe(4);
       expect(dbCart.totalQuantity).toBe(4);
       expect(dbCart.subtotalPaise).toBe(46000);
       expect(dbCart.estimatedTaxPaise).toBe(2300);
@@ -178,10 +192,15 @@ test.describe("Tap Menu & Cart", () => {
       await page1.getByTestId(`cart-dec-${alooItem.id}`).click();
       await expect(page1.getByTestId(`cart-item-${alooItem.id}`)).toHaveCount(0);
 
-      dbCart = await getDbOpenCartState(
-        E2E_FIXTURE.restaurantId,
-        E2E_FIXTURE.tables.t1.sessionId
-      );
+      await expect
+        .poll(async () => {
+          dbCart = await getDbOpenCartState(
+            E2E_FIXTURE.restaurantId,
+            E2E_FIXTURE.tables.t1.sessionId
+          );
+          return dbCart.items.length;
+        })
+        .toBe(1);
       expect(dbCart.items).toHaveLength(1);
       expect(dbCart.items[0].nameEn).toBe("Mutton Biryani (Full)");
       expect(dbCart.items[0].quantity).toBe(2);
