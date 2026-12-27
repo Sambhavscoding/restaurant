@@ -1113,3 +1113,126 @@ test("getDailySalesReport filters paid_at using restaurant timezone (00:30 IST a
   assert.equal(dec28.paidBillCount, 0);
   assert.equal(dec28.grossTotalPaise, 0);
 });
+
+test("listAdminBills always includes unpaid bills and cursor-paginates paid bills by restaurant date", async () => {
+  const { pool, bills } = createBillingMemoryPool();
+  const billingService = new BillingService(pool as never);
+
+  // Override client.query wrapper for open/paid queries used by listAdminBills
+  const origConnect = pool.connect;
+  pool.connect = async () => {
+    const baseClient = await origConnect();
+    return {
+      ...baseClient,
+      query: async (sql: string, params?: unknown[]) => {
+        if (sql.includes("FROM bills b") && sql.includes("WHERE b.status <> 'paid'")) {
+          const rows = [...bills.values()]
+            .filter((b) => b.status !== "paid")
+            .map((b) => ({ ...b, table_id: TABLE_1, table_number: "T1", gst_rate_bps: 500 }));
+          return { rows };
+        }
+        if (sql.includes("FROM bills b") && sql.includes("WHERE b.status = 'paid'")) {
+          const startMs = new Date(String(params?.[0])).getTime();
+          const endMs = new Date(String(params?.[1])).getTime();
+          const hasCursor = sql.includes("(b.paid_at, b.id) <");
+          const cursorPaidAtMs = hasCursor ? new Date(String(params?.[2])).getTime() : Infinity;
+          const cursorId = hasCursor ? String(params?.[3]) : "";
+          const limitVal = Number(params?.[params.length - 1]);
+          const rows = [...bills.values()]
+            .filter((b) => b.status === "paid" && b.paid_at)
+            .filter((b) => {
+              const t = b.paid_at!.getTime();
+              if (t < startMs || t >= endMs) return false;
+              if (hasCursor) {
+                if (t < cursorPaidAtMs) return true;
+                if (t === cursorPaidAtMs && b.id < cursorId) return true;
+                return false;
+              }
+              return true;
+            })
+            .sort((a, b) => {
+              const diff = b.paid_at!.getTime() - a.paid_at!.getTime();
+              return diff !== 0 ? diff : b.id.localeCompare(a.id);
+            })
+            .slice(0, limitVal)
+            .map((b) => ({ ...b, table_id: TABLE_1, table_number: "T1", gst_rate_bps: 500 }));
+          return { rows };
+        }
+        return baseClient.query(sql, params);
+      },
+    };
+  };
+
+  bills.set("open-1", {
+    id: "open-1",
+    restaurant_id: REST_ID,
+    table_session_id: SESSION_1,
+    subtotal_paise: 10000,
+    tax_paise: 500,
+    total_paise: 10500,
+    status: "open",
+    paid_method: null,
+    paid_at: null,
+    bill_requested_at: null,
+    cash_collected_at: null,
+    cash_collected_by: null,
+    created_at: new Date("2026-12-20T10:00:00.000Z"),
+    updated_at: new Date("2026-12-20T10:00:00.000Z"),
+  });
+
+  // 3 paid bills on 2026-12-27 IST + 1 on 2026-12-26 IST
+  for (const [id, paidAt] of [
+    ["paid-1", "2026-12-27T04:00:00.000Z"],
+    ["paid-2", "2026-12-27T05:00:00.000Z"],
+    ["paid-3", "2026-12-27T06:00:00.000Z"],
+    ["paid-old", "2026-12-26T06:00:00.000Z"],
+  ] as const) {
+    bills.set(id, {
+      id,
+      restaurant_id: REST_ID,
+      table_session_id: SESSION_2,
+      subtotal_paise: 10000,
+      tax_paise: 500,
+      total_paise: 10500,
+      status: "paid",
+      paid_method: "upi",
+      paid_at: new Date(paidAt),
+      bill_requested_at: null,
+      cash_collected_at: null,
+      cash_collected_by: null,
+      created_at: new Date(paidAt),
+      updated_at: new Date(paidAt),
+    });
+  }
+
+  // Waiter mode: unpaid only
+  const waiterRes = await billingService.listAdminBills(REST_ID, {
+    date: "2026-12-27",
+    includePaid: false,
+  });
+  assert.deepEqual(waiterRes.bills.map((b) => b.id), ["open-1"]);
+  assert.equal(waiterRes.nextCursor, null);
+
+  // Page 1 (limit 2 paid bills): includes open-1 + newest 2 paid bills for Dec 27
+  const page1 = await billingService.listAdminBills(REST_ID, {
+    date: "2026-12-27",
+    limit: 2,
+  });
+  assert.deepEqual(page1.bills.map((b) => b.id), ["open-1", "paid-3", "paid-2"]);
+  assert.ok(page1.nextCursor);
+
+  // Page 2: returns remaining paid bill only (no duplicate open-1, no paid-old)
+  const page2 = await billingService.listAdminBills(REST_ID, {
+    date: "2026-12-27",
+    limit: 2,
+    cursor: page1.nextCursor!,
+  });
+  assert.deepEqual(page2.bills.map((b) => b.id), ["paid-1"]);
+  assert.equal(page2.nextCursor, null);
+
+  // Invalid cursor rejected
+  await assert.rejects(
+    () => billingService.listAdminBills(REST_ID, { cursor: "not-valid-cursor" }),
+    (err: unknown) => err instanceof Error && "code" in err && (err as { code: string }).code === "INVALID_CURSOR"
+  );
+});

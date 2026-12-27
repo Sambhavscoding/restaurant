@@ -22,6 +22,8 @@ function formatInr(paise: number): string {
 
 export function AdminBillingPanel() {
   const [bills, setBills] = useState<BillDto[]>([]);
+  const [billsNextCursor, setBillsNextCursor] = useState<string | null>(null);
+  const [loadingMoreBills, setLoadingMoreBills] = useState(false);
   const [report, setReport] = useState<DailySalesReportDto | null>(null);
   const [pilotReport, setPilotReport] = useState<PilotReportDto | null>(null);
   const [aiMetrics, setAiMetrics] = useState<AdminAiMetricsResponse | null>(null);
@@ -42,7 +44,10 @@ export function AdminBillingPanel() {
   const loadAll = useCallback(async () => {
     try {
       const [billsRes, repRes, pilotRes, aiRes, statusRes] = await Promise.all([
-        apiFetch(API_PATHS.BILLING_ADMIN, { credentials: "include", cache: "no-store" }),
+        apiFetch(`${API_PATHS.BILLING_ADMIN}?date=${encodeURIComponent(reportDate)}`, {
+          credentials: "include",
+          cache: "no-store",
+        }),
         apiFetch(`${API_PATHS.ADMIN_REPORTS_DAILY}?date=${encodeURIComponent(reportDate)}`, {
           credentials: "include",
           cache: "no-store",
@@ -59,6 +64,7 @@ export function AdminBillingPanel() {
       if (billsRes.ok) {
         const bData = await billsRes.json();
         setBills((bData.bills ?? []) as BillDto[]);
+        setBillsNextCursor((bData.nextCursor ?? null) as string | null);
       }
       if (repRes.ok) {
         const rData = await repRes.json();
@@ -192,6 +198,31 @@ export function AdminBillingPanel() {
       await loadAll();
     } finally {
       setBusyId(null);
+    }
+  }
+
+  async function handleLoadMoreBills() {
+    if (!billsNextCursor || loadingMoreBills) return;
+    setLoadingMoreBills(true);
+    try {
+      const res = await apiFetch(
+        `${API_PATHS.BILLING_ADMIN}?date=${encodeURIComponent(reportDate)}&cursor=${encodeURIComponent(billsNextCursor)}`,
+        { credentials: "include", cache: "no-store" }
+      );
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setError(data?.error?.message ?? "Failed to load more bills");
+        return;
+      }
+      const bData = await res.json();
+      const more = (bData.bills ?? []) as BillDto[];
+      setBills((prev) => {
+        const seen = new Set(prev.map((b) => b.id));
+        return [...prev, ...more.filter((b) => !seen.has(b.id))];
+      });
+      setBillsNextCursor((bData.nextCursor ?? null) as string | null);
+    } finally {
+      setLoadingMoreBills(false);
     }
   }
 
@@ -599,6 +630,18 @@ export function AdminBillingPanel() {
                 )}
               </div>
             ))}
+          </div>
+        )}
+        {billsNextCursor && (
+          <div style={{ display: "flex", justifyContent: "center", paddingTop: "8px" }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={loadingMoreBills}
+              onClick={() => void handleLoadMoreBills()}
+            >
+              {loadingMoreBills ? "Loading..." : "Load more paid bills"}
+            </button>
           </div>
         )}
       </section>
