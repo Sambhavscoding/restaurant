@@ -61,12 +61,19 @@ test.describe("Staff Login with Email OTP", () => {
       expect(capturedWaiterCode1).toMatch(/^\d{6}$/);
       expect(JSON.stringify(otpReqBody)).not.toContain(capturedWaiterCode1);
 
-      // 2. Second request inside 60 seconds is refused (429)
+      // 2. Second request inside 60 seconds returns the same generic 200 response
+      //    (does not reveal whether the email belongs to staff) and blocks sending a new code.
       const cooldownRes = await waiterCtx.request.post(API_PATHS.STAFF_AUTH_REQUEST_OTP, {
         headers: { "X-Requested-With": "fetch" },
         data: { email: E2E_FIXTURE.staff.waiter.email },
       });
-      expect(cooldownRes.status()).toBe(429);
+      expect(cooldownRes.status()).toBe(200);
+      expect(await cooldownRes.json()).toEqual(unknownBody);
+      const capturedAfterCooldown = await fetchCapturedOtp(
+        baseURL!,
+        E2E_FIXTURE.staff.waiter.email
+      );
+      expect(capturedAfterCooldown).toBe(capturedWaiterCode1);
 
       // 3. Wrong code 3 times shows errors; 5 wrong codes invalidate challenge; correct code then refused
       const wrongCode = capturedWaiterCode1 === "000000" ? "111111" : "000000";
