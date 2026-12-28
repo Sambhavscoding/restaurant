@@ -13,7 +13,7 @@
     "@restaurant/shared": "*",
     "lucide-react": "^1.96.0",
     "motion": "^15.0.3",
-    "next": "^15.1.6",
+    "next": "^16.5.3",
     "qrcode": "^1.5.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
