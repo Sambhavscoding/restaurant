@@ -19,7 +19,7 @@
   "devDependencies": {
     "@playwright/test": "^1.66.1",
     "concurrently": "^10.1.0",
-    "typescript": "^5.7.3"
+    "typescript": "^7.1.2"
   },
   "engines": {
     "node": ">=20.0.0"
