@@ -11,6 +11,9 @@ import {
   extractQueriedMainIngredients,
   normalizeMenuText,
 } from "../menu/menu-search.js";
+import { isGreeting, isShowMore, resolveShowMoreContext } from "./small-talk.js";
+
+const MENU_PAGE_SIZE = 6;
 
 export interface AiModelInput {
   language: SupportedLanguage;
@@ -22,9 +25,13 @@ export interface AiModelInput {
    */
   retrievedMenuItems: PublicMenuItemDto[];
   availableCategories?: string[];
+  categoryNamesById?: Record<string, string[]>;
   noSearchMatches?: boolean;
   queriedIngredients?: string[];
   unavailableIngredientMatches?: UnavailableIngredientMatch[];
+  isShowMore?: boolean;
+  showMoreQuery?: string | null;
+  showMorePagesShown?: number;
 }
 
 export interface AiModelCandidateItem {
@@ -129,6 +136,7 @@ const BROWSE_STOP_WORDS = new Set([
   "of", "on", "the", "a", "an", "is", "are", "there", "show", "list",
   "menu", "dish", "dishes", "item", "items", "recommend", "suggest",
   "wala", "wali", "wale", "kuch", "chahiye", "hai", "kya", "mein", "me",
+  "dikhao", "dikha", "dikhaiye", "दिखाओ", "दिखाइए", "দেখাও", "দেখান",
   "একটা", "কিছু", "দাও", "চাই", "कुछ", "चाहिए",
 ]);
 
@@ -341,77 +349,79 @@ export class DummyBenchmarkAiAdapter implements AiOrderingModelAdapter {
       };
     }
 
-function buildNoIngredientMatchReply(
-  language: SupportedLanguage,
-  ingredients: string[],
-  unavailable: UnavailableIngredientMatch[],
-  otherItems: PublicMenuItemDto[]
-): string {
-  const ingText = ingredients.join("/");
-  if (unavailable.length > 0) {
-    const soldOutNames = unavailable
-      .filter((u) => u.reason === "sold_out")
-      .slice(0, 4)
-      .map((u) =>
-        language === "hi" && u.nameHi
-          ? u.nameHi
-          : language === "bn" && u.nameBn
-            ? u.nameBn
-            : u.nameEn
-      );
-    const names = (soldOutNames.length > 0
-      ? soldOutNames
-      : unavailable.slice(0, 4).map((u) => u.nameEn)
-    ).join(", ");
-    if (soldOutNames.length > 0) {
-      switch (language) {
-        case "hi":
-          return `${names} अभी सोल्ड आउट है।`;
-        case "bn":
-          return `${names} এখন সোল্ড আউট।`;
-        case "hinglish":
-          return `${names} abhi sold out hai.`;
-        default:
-          return `${names} is sold out right now.`;
+    if (isGreeting(input.userMessage)) {
+      return {
+        intent: "menu_query",
+        reply: localizedGreetingReply(input.language, input.availableCategories),
+        candidates: [],
+        allergyMentioned: false,
+        uncertain: false,
+      };
+    }
+
+    const treatAsShowMore = input.isShowMore ?? isShowMore(input.userMessage);
+    if (treatAsShowMore) {
+      const ctx =
+        input.isShowMore !== undefined
+          ? {
+              originalQuery: input.showMoreQuery ?? null,
+              pagesAlreadyShown: input.showMorePagesShown ?? 0,
+            }
+          : resolveShowMoreContext(input.history);
+
+      if (!ctx.originalQuery) {
+        return {
+          intent: "menu_query",
+          reply: localizedAskCategoryReply(input.language, input.availableCategories),
+          candidates: [],
+          allergyMentioned: false,
+          uncertain: false,
+        };
       }
-    }
-    switch (language) {
-      case "hi":
-        return `${names} अभी उपलब्ध नहीं है।`;
-      case "bn":
-        return `${names} এখন উপলব্ধ নয়।`;
-      case "hinglish":
-        return `${names} abhi available nahi hai.`;
-      default:
-        return `${names} is currently unavailable.`;
-    }
-  }
 
-  const otherNonVeg = otherItems
-    .filter((i) => i.dietaryTag === "non_veg")
-    .slice(0, 3)
-    .map((i) => `${localizedItemName(i, language)} (₹${Math.round(i.pricePaise / 100)})`)
-    .join(", ");
+      if (input.noSearchMatches || input.retrievedMenuItems.length === 0) {
+        return {
+          intent: "menu_query",
+          reply: localizedNoMoreItemsReply(input.language),
+          candidates: [],
+          allergyMentioned: false,
+          uncertain: false,
+        };
+      }
 
-  switch (language) {
-    case "hi":
-      return otherNonVeg
-        ? `अभी मेन्यू में ${ingText} की कोई डिश उपलब्ध नहीं है। अन्य नॉन-वेज विकल्प: ${otherNonVeg}।`
-        : `अभी मेन्यू में ${ingText} की कोई डिश उपलब्ध नहीं है।`;
-    case "bn":
-      return otherNonVeg
-        ? `এই মুহূর্তে মেনুতে ${ingText}-এর কোনো পদ নেই। অন্যান্য নন-ভেজ বিকল্প: ${otherNonVeg}।`
-        : `এই মুহূর্তে মেনুতে ${ingText}-এর কোনো পদ নেই।`;
-    case "hinglish":
-      return otherNonVeg
-        ? `Abhi menu mein ${ingText} ki koi dish available nahi hai. Doosre non-veg options: ${otherNonVeg}.`
-        : `Abhi menu mein ${ingText} ki koi dish available nahi hai.`;
-    default:
-      return otherNonVeg
-        ? `We don't have ${ingText} dishes available right now. Other non-veg options: ${otherNonVeg}.`
-        : `We don't have ${ingText} dishes available right now.`;
-  }
-}
+      const normOriginal = normalizeMenuText(ctx.originalQuery);
+      const wantsJain = /\bjain\b/.test(normOriginal);
+      const wantsVeg =
+        (/\b(?:veg|veggie|vegetarian)\b/.test(normOriginal) &&
+          !/\bnon\s*veg\b/.test(normOriginal)) ||
+        /शाकाहारी|নিরামিষ/.test(normOriginal);
+      const filtered = input.retrievedMenuItems.filter((item) => {
+        if (wantsJain) return item.dietaryTag === "jain";
+        if (wantsVeg) return item.dietaryTag === "veg" || item.dietaryTag === "jain";
+        return true;
+      });
+
+      const start = ctx.pagesAlreadyShown * MENU_PAGE_SIZE;
+      const page = filtered.slice(start, start + MENU_PAGE_SIZE);
+      if (page.length === 0) {
+        return {
+          intent: "menu_query",
+          reply: localizedNoMoreItemsReply(input.language),
+          candidates: [],
+          allergyMentioned: false,
+          uncertain: false,
+        };
+      }
+
+      const remaining = Math.max(0, filtered.length - (start + page.length));
+      return {
+        intent: "menu_query",
+        reply: formatBrowsePageReply(page, remaining, input.language),
+        candidates: [],
+        allergyMentioned: false,
+        uncertain: false,
+      };
+    }
 
     const queriedIngredients =
       input.queriedIngredients && input.queriedIngredients.length > 0
@@ -466,11 +476,13 @@ function buildNoIngredientMatchReply(
 
     const scoredMatches = eligibleItems
       .map((item) => {
+        const categoryNames = input.categoryNamesById?.[item.categoryId] ?? [];
         const primaryHaystacks = [
           normalizeMenuText(item.nameEn),
           normalizeMenuText(item.nameHi ?? ""),
           normalizeMenuText(item.nameBn ?? ""),
           ...item.searchAliases.map((a) => normalizeMenuText(a)),
+          ...categoryNames.map((c) => normalizeMenuText(c)),
         ]
           .filter(Boolean)
           .map((h) => h.split(" ").map(canonicalizeFoodToken).join(" "));
@@ -596,24 +608,11 @@ function buildNoIngredientMatchReply(
     const displayItems = topScore >= 2 ? topTiedItems : matchedItems;
 
     if (displayItems.length > 1) {
-      const preview = displayItems
-        .slice(0, 6)
-        .map((i) => `${localizedItemName(i, input.language)} (₹${Math.round(i.pricePaise / 100)})`)
-        .join(", ");
-      const remaining = displayItems.length - 6;
-      const moreSuffix =
-        remaining > 0 ? ` (and ${remaining} more — ask to narrow down)` : "";
-      const reply =
-        input.language === "hi"
-          ? `ये विकल्प उपलब्ध हैं: ${preview}${moreSuffix}। इनमें से कौन-सा जोड़ें?`
-          : input.language === "bn"
-            ? `এই পদগুলো আছে: ${preview}${moreSuffix}। কোনটি যোগ করব?`
-            : input.language === "hinglish"
-              ? `Yeh options available hain: ${preview}${moreSuffix}. Inmein se kaunsa add karoon?`
-              : `Here are the matching dishes: ${preview}${moreSuffix}. Which one would you like to add?`;
+      const page = displayItems.slice(0, MENU_PAGE_SIZE);
+      const remaining = displayItems.length - page.length;
       return {
         intent: "menu_query",
-        reply,
+        reply: formatBrowsePageReply(page, remaining, input.language),
         candidates: [],
         allergyMentioned: false,
         uncertain: false,
@@ -624,10 +623,186 @@ function buildNoIngredientMatchReply(
     const label = localizedItemName(displayItem, input.language);
     return {
       intent: "menu_query",
-      reply: `${label} — ₹${Math.round(displayItem.pricePaise / 100)} (${displayItem.dietaryTag}). Would you like to add it?`,
+      reply: `${label} — ₹${Math.round(displayItem.pricePaise / 100)} (${displayItem.dietaryTag}). ${localizedAddItemPrompt(input.language)}`,
       candidates: [],
       allergyMentioned: false,
       uncertain: false,
     };
+  }
+}
+
+function localizedGreetingReply(
+  language: SupportedLanguage,
+  availableCategories?: string[]
+): string {
+  const cats =
+    availableCategories && availableCategories.length > 0
+      ? availableCategories.slice(0, 6).join(", ")
+      : "";
+  switch (language) {
+    case "hi":
+      return cats
+        ? `नमस्ते! आज आप क्या खाना पसंद करेंगे? हमारे पास ये श्रेणियाँ हैं: ${cats}।`
+        : "नमस्ते! आज आप क्या खाना पसंद करेंगे? आप मेन्यू से कोई भी डिश पूछ सकते हैं।";
+    case "bn":
+      return cats
+        ? `নমস্কার! আজ আপনি কী খেতে চান? আমাদের বিভাগগুলো হলো: ${cats}।`
+        : "নমস্কার! আজ আপনি কী খেতে চান? মেনু থেকে যেকোনো পদ জিজ্ঞাসা করতে পারেন।";
+    case "hinglish":
+      return cats
+        ? `Namaste! Aaj aap kya khana pasand karenge? Hamare paas yeh categories hain: ${cats}.`
+        : "Namaste! Aaj aap kya khana pasand karenge? Menu se koi bhi dish pooch sakte hain.";
+    default:
+      return cats
+        ? `Hello! What would you like to order today? Our categories: ${cats}.`
+        : "Hello! What would you like to order today? Ask about any dish on our menu.";
+  }
+}
+
+function localizedAskCategoryReply(
+  language: SupportedLanguage,
+  availableCategories?: string[]
+): string {
+  const cats =
+    availableCategories && availableCategories.length > 0
+      ? availableCategories.slice(0, 6).join(", ")
+      : "";
+  switch (language) {
+    case "hi":
+      return cats
+        ? `आप किस श्रेणी के और आइटम देखना चाहते हैं? उपलब्ध श्रेणियाँ: ${cats}।`
+        : "आप किस श्रेणी के और आइटम देखना चाहते हैं?";
+    case "bn":
+      return cats
+        ? `আপনি কোন বিভাগের আরও পদ দেখতে চান? উপলব্ধ বিভাগ: ${cats}।`
+        : "আপনি কোন বিভাগের আরও পদ দেখতে চান?";
+    case "hinglish":
+      return cats
+        ? `Aap kaunsi category ke aur items dekhna chahte hain? Available categories: ${cats}.`
+        : "Aap kaunsi category ke aur items dekhna chahte hain?";
+    default:
+      return cats
+        ? `Which category would you like to see more items from? Available categories: ${cats}.`
+        : "Which category would you like to see more items from?";
+  }
+}
+
+function localizedNoMoreItemsReply(language: SupportedLanguage): string {
+  switch (language) {
+    case "hi":
+      return "इस सूची में और आइटम नहीं हैं। किसी और श्रेणी के बारे में पूछें या टैप-मेन्यू देखें।";
+    case "bn":
+      return "এই তালিকায় আর কোনো পদ নেই। অন্য কোনো বিভাগ দেখুন বা ট্যাপ-মেনু ব্যবহার করুন।";
+    case "hinglish":
+      return "Is list mein aur items nahi hain. Koi aur category poochein ya tap-menu dekhein.";
+    default:
+      return "There are no more items in this list. Ask for another category or check the tap-to-order menu.";
+  }
+}
+
+function localizedAddItemPrompt(language: SupportedLanguage): string {
+  switch (language) {
+    case "hi":
+      return "क्या आप इसे जोड़ना चाहेंगे?";
+    case "bn":
+      return "আপনি কি এটি যোগ করতে চান?";
+    case "hinglish":
+      return "Kya aap ise add karna chahenge?";
+    default:
+      return "Would you like to add it?";
+  }
+}
+
+function formatBrowsePageReply(
+  items: PublicMenuItemDto[],
+  remaining: number,
+  language: SupportedLanguage
+): string {
+  const preview = items
+    .map((i) => `${localizedItemName(i, language)} (₹${Math.round(i.pricePaise / 100)})`)
+    .join(", ");
+  const moreSuffix =
+    remaining > 0 ? ` (and ${remaining} more — ask to narrow down)` : "";
+  switch (language) {
+    case "hi":
+      return `ये विकल्प उपलब्ध हैं: ${preview}${moreSuffix}। इनमें से कौन-सा जोड़ें?`;
+    case "bn":
+      return `এই পদগুলো আছে: ${preview}${moreSuffix}। কোনটি যোগ করব?`;
+    case "hinglish":
+      return `Yeh options available hain: ${preview}${moreSuffix}. Inmein se kaunsa add karoon?`;
+    default:
+      return `Here are the matching dishes: ${preview}${moreSuffix}. Which one would you like to add?`;
+  }
+}
+
+function buildNoIngredientMatchReply(
+  language: SupportedLanguage,
+  ingredients: string[],
+  unavailable: UnavailableIngredientMatch[],
+  otherItems: PublicMenuItemDto[]
+): string {
+  const ingText = ingredients.join("/");
+  if (unavailable.length > 0) {
+    const soldOutNames = unavailable
+      .filter((u) => u.reason === "sold_out")
+      .slice(0, 4)
+      .map((u) =>
+        language === "hi" && u.nameHi
+          ? u.nameHi
+          : language === "bn" && u.nameBn
+            ? u.nameBn
+            : u.nameEn
+      );
+    const names = (soldOutNames.length > 0
+      ? soldOutNames
+      : unavailable.slice(0, 4).map((u) => u.nameEn)
+    ).join(", ");
+    if (soldOutNames.length > 0) {
+      switch (language) {
+        case "hi":
+          return `${names} अभी सोल्ड आउट है।`;
+        case "bn":
+          return `${names} এখন সোল্ড আউট।`;
+        case "hinglish":
+          return `${names} abhi sold out hai.`;
+        default:
+          return `${names} is sold out right now.`;
+      }
+    }
+    switch (language) {
+      case "hi":
+        return `${names} अभी उपलब्ध नहीं है।`;
+      case "bn":
+        return `${names} এখন উপলব্ধ নয়।`;
+      case "hinglish":
+        return `${names} abhi available nahi hai.`;
+      default:
+        return `${names} is currently unavailable.`;
+    }
+  }
+
+  const otherNonVeg = otherItems
+    .filter((i) => i.dietaryTag === "non_veg")
+    .slice(0, 3)
+    .map((i) => `${localizedItemName(i, language)} (₹${Math.round(i.pricePaise / 100)})`)
+    .join(", ");
+
+  switch (language) {
+    case "hi":
+      return otherNonVeg
+        ? `अभी मेन्यू में ${ingText} की कोई डिश उपलब्ध नहीं है। अन्य नॉन-वेज विकल्प: ${otherNonVeg}।`
+        : `अभी मेन्यू में ${ingText} की कोई डिश उपलब्ध नहीं है।`;
+    case "bn":
+      return otherNonVeg
+        ? `এই মুহূর্তে মেনুতে ${ingText}-এর কোনো পদ নেই। অন্যান্য নন-ভেজ বিকল্প: ${otherNonVeg}।`
+        : `এই মুহূর্তে মেনুতে ${ingText}-এর কোনো পদ নেই।`;
+    case "hinglish":
+      return otherNonVeg
+        ? `Abhi menu mein ${ingText} ki koi dish available nahi hai. Doosre non-veg options: ${otherNonVeg}.`
+        : `Abhi menu mein ${ingText} ki koi dish available nahi hai.`;
+    default:
+      return otherNonVeg
+        ? `We don't have ${ingText} dishes available right now. Other non-veg options: ${otherNonVeg}.`
+        : `We don't have ${ingText} dishes available right now.`;
   }
 }

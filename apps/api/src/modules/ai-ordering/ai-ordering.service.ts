@@ -23,6 +23,7 @@ import type {
 import { containsAllergyMention } from "./allergy-detector.js";
 import { extractQueriedMainIngredients } from "../menu/menu-search.js";
 import { verifyProposalAgainstMessage } from "./proposal-verifier.js";
+import { isShowMore, resolveShowMoreContext } from "./small-talk.js";
 import {
   buildProposeCartReply,
   MAX_CHAT_HISTORY_TURNS,
@@ -31,6 +32,7 @@ import {
 
 const DEFAULT_MODEL_TIMEOUT_MS = 2500;
 const MAX_RETRIEVED_ITEMS = 25;
+const MENU_PAGE_SIZE = 6;
 const DEFAULT_SESSION_RPM = 10;
 const DEFAULT_SESSION_MAX_MESSAGES = 60;
 const DEFAULT_RESTAURANT_DAILY_CAP = 500;
@@ -583,18 +585,40 @@ export class AiOrderingService {
       }
 
       // 5. Retrieve only relevant current public menu items for this restaurant
-      const [publicMenu, searchRes] = await Promise.all([
-        this.menuService.getPublicMenu({ restaurantId }),
-        this.menuService.searchPublicMenu({ restaurantId }, message),
-      ]);
+      const showMore = isShowMore(message);
+      const showMoreCtx = showMore ? resolveShowMoreContext(sanitizedHistory) : null;
+      const searchQuery = showMore ? (showMoreCtx?.originalQuery ?? null) : message;
+
+      const publicMenu = await this.menuService.getPublicMenu({ restaurantId });
+      const searchRes =
+        searchQuery !== null
+          ? await this.menuService.searchPublicMenu({ restaurantId }, searchQuery)
+          : {
+              restaurantId,
+              query: "",
+              items: [],
+              queriedIngredients: [],
+              unavailableIngredientMatches: [],
+            };
       const noSearchMatches = searchRes.items.length === 0;
-      const retrieved = (noSearchMatches ? publicMenu.items : searchRes.items).slice(
-        0,
-        MAX_RETRIEVED_ITEMS
-      );
+      const retrieved =
+        showMore && searchQuery === null
+          ? []
+          : (noSearchMatches ? publicMenu.items : searchRes.items).slice(
+              0,
+              MAX_RETRIEVED_ITEMS
+            );
       const availableCategories = (publicMenu.categories ?? []).map((c) => c.nameEn);
+      const categoryNamesById: Record<string, string[]> = {};
+      for (const c of publicMenu.categories ?? []) {
+        categoryNamesById[c.id] = [c.nameEn, c.nameHi ?? "", c.nameBn ?? ""].filter(
+          Boolean
+        );
+      }
       const queriedIngredients =
-        searchRes.queriedIngredients ?? extractQueriedMainIngredients(message);
+        searchQuery !== null
+          ? (searchRes.queriedIngredients ?? extractQueriedMainIngredients(searchQuery))
+          : [];
       const unavailableIngredientMatches = searchRes.unavailableIngredientMatches ?? [];
       const allowedById = new Map(publicMenu.items.map((item) => [item.id, item]));
 
@@ -609,9 +633,17 @@ export class AiOrderingService {
             history: sanitizedHistory,
             retrievedMenuItems: retrieved,
             availableCategories,
+            categoryNamesById,
             noSearchMatches,
             queriedIngredients,
             unavailableIngredientMatches,
+            ...(showMore
+              ? {
+                  isShowMore: true,
+                  showMoreQuery: showMoreCtx?.originalQuery ?? null,
+                  showMorePagesShown: showMoreCtx?.pagesAlreadyShown ?? 0,
+                }
+              : {}),
           }),
           new Promise<never>((_resolve, reject) =>
             setTimeout(() => reject(new Error("AI_MODEL_TIMEOUT")), this.modelTimeoutMs)
@@ -851,9 +883,17 @@ export class AiOrderingService {
         modelOutput,
       });
 
+      const pageOffset =
+        showMore && showMoreCtx?.originalQuery
+          ? showMoreCtx.pagesAlreadyShown * MENU_PAGE_SIZE
+          : 0;
+      const quickReplyItems =
+        showMore && !showMoreCtx?.originalQuery
+          ? []
+          : searchRes.items.slice(pageOffset, pageOffset + MENU_PAGE_SIZE);
       const quickReplies: AiChatQuickReply[] | undefined =
-        !fallbackUsed && finalIntent === "menu_query" && searchRes.items.length > 0
-          ? searchRes.items.slice(0, 6).map((item) => ({
+        !fallbackUsed && finalIntent === "menu_query" && quickReplyItems.length > 0
+          ? quickReplyItems.map((item) => ({
               label: `${item.nameEn} (₹${Math.round(item.pricePaise / 100)})`,
               message: `Add 1 ${item.nameEn}`,
             }))
